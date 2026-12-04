@@ -31,7 +31,8 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup,
                                QDialog, QDialogButtonBox, QFileDialog,
                                QGridLayout, QHBoxLayout,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem,
-                               QMainWindow, QMessageBox, QVBoxLayout, QWidget)
+                               QMainWindow, QMessageBox, QStackedWidget,
+                               QVBoxLayout, QWidget)
 
 from .. import paths
 from ..config.labware import LabwareError
@@ -42,13 +43,15 @@ from ..gui.theme.factory import (card, danger_button, heading, labeled,
                                  muted_label, number_field, primary_button,
                                  reserve, scroll_column, secondary_button,
                                  select)
+from ..gui.widgets.banner import Banner
 from ..gui.widgets.camera_view import CameraView
 from ..gui.widgets.feed_row import FeedRow
-from ..gui.widgets.fold_card import FoldCard
+from ..gui.widgets.footer import Footer
 from ..gui.widgets.jog_pad import JogPad, step_chip_text, step_ink
 from ..gui.widgets.jog_panel import TYPING_HELP
 from ..gui.widgets.mini_deck import DeckTile
 from ..gui.widgets.slot_chooser import SlotChooser
+from ..gui.widgets.step_bar import StepBar
 from ..gui.widgets.tip_gauge import TipGauge
 from ..gui.widgets.toast import show_toast
 from ..gui.widgets.well_picker import WellPicker
@@ -56,11 +59,12 @@ from ..gui.workers import Worker
 from ..hardware import devices
 from ..viz import overlays
 from ..workflows.jog import Reached
-from . import calibration, cameras, manual_tip
+from . import address, calibration, cameras, manual_tip, steps
 from .cameras import NAMES, ROLES
 from .mock import DEVICES as MOCK_DEVICES
 from .mock import open_mock_camera
 from .rig import RESOLUTION, Rig, SliceRefused
+from .steps import STEPS, TITLES, Facts
 
 __all__ = ["SliceWindow"]
 
@@ -79,6 +83,10 @@ OWN_KEYS = (("B", "Blow out", "_blow_out"),
             ("S", "Save frame", "_save_frame"))
 MOUSE_HELP = ("Click   tool goes there", "Right-click   go to sample",
               "Wheel   zoom", "Middle drag   pan", "Double-click   fit")
+# Beside a gray Next, when the step has no need unmet but is not done.
+NOT_DONE = {"connect": "Connect the robot.",
+            "deck": "Set up the deck.",
+            "tip": "Put the tip on and calibrate."}
 # The upper and lower cameras' pictures: no map, so a click moves nothing.
 LOOK_HELP = MOUSE_HELP[1:]
 # A frame's file name starts with its camera's word; the microscope's
@@ -167,7 +175,6 @@ class SliceWindow(QMainWindow):
         self._lighting = None
         self._then = None
         self._deck_shown = None
-        self._tip_was_on = False
         self._stopped_at: float | None = None
         self._robot_word = "Connecting to the robot…"
         self._pose: tuple | None = None
@@ -211,23 +218,37 @@ class SliceWindow(QMainWindow):
         self.view.add_corner_widget(self.pad)
         self._step_changed(self.pad.step)
 
-        inner = QWidget()
-        inner.setObjectName("plain")
-        inner.setFixedWidth(SIDE_WIDTH)
-        column = QVBoxLayout(inner)
-        column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(SPACING)
-        column.addWidget(self._camera_card())
-        column.addWidget(self._setup_card())
-        column.addWidget(self._calibration_card())
-        column.addWidget(self._liquid_card())
-        column.addWidget(self._well_card())
-        column.addWidget(self._frames_card())
-        column.addStretch(1)
-        side = scroll_column(inner, SIDE_WIDTH)
-        side.setMinimumWidth(SIDE_WIDTH + 16)
+        # One page of cards per step (`steps`), beside the picture.
+        self.pages: dict[str, QWidget] = {}
+        self.page_banners: dict[str, Banner] = {}
+        self.page_bodies: dict[str, QWidget] = {}
+        self.side = QStackedWidget()
+        self.side.setMinimumWidth(SIDE_WIDTH + 16)
+        cards = {"connect": (self._robot_card, self._camera_card),
+                 "deck": (self._deck_card,),
+                 "tip": (self._tip_card, self._calibration_card),
+                 "work": (self._liquid_card, self._well_card,
+                          self._frames_card)}
+        for step in STEPS:
+            self.side.addWidget(self._page(step, cards[step]))
 
-        self.setCentralWidget(FeedRow(self.view, side))
+        self.step_bar = StepBar([TITLES[step] for step in STEPS])
+        self.step_bar.clicked.connect(lambda n: self._show_step(STEPS[n]))
+        self.footer = Footer()
+        self.footer.back_clicked.connect(lambda: self._step_by(-1))
+        self.footer.next_clicked.connect(lambda: self._step_by(1))
+
+        central = QWidget()
+        frame = QVBoxLayout(central)
+        frame.setContentsMargins(0, 0, 0, 0)
+        frame.setSpacing(0)
+        frame.addWidget(self.step_bar)
+        frame.addWidget(FeedRow(self.view, self.side), 1)
+        frame.addWidget(self.footer)
+        self.setCentralWidget(central)
+        self.step: str = STEPS[0]
+        self._step_chosen = False
+        self._navigation: tuple | None = None
         self._bind_keys()
         QApplication.instance().focusChanged.connect(self._focus_moved)
 
@@ -239,7 +260,114 @@ class SliceWindow(QMainWindow):
         self._fill_devices()
         self._refresh()
 
+    # -- the steps -----------------------------------------------------------
+
+    def _page(self, step: str, builders) -> QWidget:
+        """A step's page: the banner of its first unmet need, then its
+        cards, which are disabled while that need is not met."""
+        page = QWidget()
+        page.setObjectName("plain")
+        column = QVBoxLayout(page)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(SPACING)
+        banner = Banner("", "warn", page)
+        go = banner.add_action("")
+        go.clicked.connect(lambda _on=False, s=step: self._meet_need(s))
+        banner.go = go
+        banner.hide()
+        column.addWidget(banner)
+        inner = QWidget()
+        inner.setObjectName("plain")
+        inner.setFixedWidth(SIDE_WIDTH)
+        cards = QVBoxLayout(inner)
+        cards.setContentsMargins(0, 0, 0, 0)
+        cards.setSpacing(SPACING)
+        for build in builders:
+            cards.addWidget(build())
+        cards.addStretch(1)
+        column.addWidget(scroll_column(inner, SIDE_WIDTH), 1)
+        self.pages[step] = page
+        self.page_banners[step] = banner
+        self.page_bodies[step] = inner
+        return page
+
+    def _facts(self) -> Facts:
+        rig = self.rig
+        return Facts(connected=rig.ready,
+                     tip_on=rig.tip.attached if rig.ready else None,
+                     calibrated=self._microscope_map() is not None)
+
+    def _show_step(self, step: str) -> None:
+        self._step_chosen = True
+        self.step = step
+        self.side.setCurrentWidget(self.pages[step])
+        self._refresh()
+
+    def _step_by(self, delta: int) -> None:
+        index = STEPS.index(self.step) + delta
+        if 0 <= index < len(STEPS):
+            self._show_step(STEPS[index])
+
+    def _meet_need(self, step: str) -> None:
+        """The banner's button: to the step that meets the need."""
+        where = steps.state(step, self._facts()).need_step
+        if where:
+            self._show_step(where)
+
+    def _show_steps(self) -> None:
+        """Each step's mark, the banner of the shown one's need, and Next.
+        Until a step is chosen, the first not done is shown."""
+        facts = self._facts()
+        if not self._step_chosen:
+            self.step = steps.first_open(facts)
+            self.side.setCurrentWidget(self.pages[self.step])
+        states = {step: steps.state(step, facts) for step in STEPS}
+        self.step_bar.set_state(STEPS.index(self.step),
+                                [states[step].done for step in STEPS])
+        for step, state in states.items():
+            banner = self.page_banners[step]
+            banner.setVisible(bool(state.need))
+            if state.need:
+                banner.set_text(state.need)
+                banner.go.setText(f"Go to {TITLES[state.need_step]}")
+            self.page_bodies[step].setEnabled(not state.need)
+        current = states[self.step]
+        last = self.step == STEPS[-1]
+        # Laid out again only when it changed: this runs at each pose read.
+        navigation = (self.step != STEPS[0], not last, current.done)
+        if navigation != self._navigation:
+            self._navigation = navigation
+            self.footer.set_navigation(back=navigation[0], next=navigation[1],
+                                       next_enabled=navigation[2])
+        self.footer.set_reason(
+            "" if current.done or last
+            else current.need or NOT_DONE[self.step])
+
     # -- the cards -----------------------------------------------------------
+
+    def _robot_card(self) -> QWidget:
+        """The robot's address, in the main program's settings.json
+        (`address`), and its robot session."""
+        box = card(self)
+        column = box.layout()
+        column.addWidget(heading("Robot", 3, box))
+        row = QHBoxLayout()
+        self.address_field = QLineEdit(address.shown(*self.rig.address), box)
+        self.address_field.setPlaceholderText("169.254.10.20")
+        self.address_field.returnPressed.connect(self._save_address)
+        self.address_save = secondary_button("Save", box)
+        self.address_save.clicked.connect(self._save_address)
+        row.addWidget(labeled("Address", self.address_field), 1)
+        row.addWidget(self.address_save, 0, Qt.AlignmentFlag.AlignBottom)
+        column.addLayout(row)
+        robot = QHBoxLayout()
+        self.robot_line = muted_label("", box)
+        robot.addWidget(self.robot_line, 1)
+        self.home_button = secondary_button("Home and connect", box)
+        self.home_button.clicked.connect(self._home)
+        robot.addWidget(self.home_button)
+        column.addLayout(robot)
+        return box
 
     def _camera_card(self) -> QWidget:
         """Which attached device each camera is."""
@@ -258,28 +386,20 @@ class SliceWindow(QMainWindow):
         box.layout().addLayout(grid)
         return box
 
-    def _setup_card(self) -> QWidget:
-        self.setup = FoldCard("Setup", open=True, parent=self)
-        body = self.setup.body.layout()
-
-        robot = QHBoxLayout()
-        self.robot_line = muted_label("", self.setup)
-        robot.addWidget(self.robot_line, 1)
-        self.home_button = secondary_button("Home and connect", self.setup)
-        self.home_button.clicked.connect(self._home)
-        robot.addWidget(self.home_button)
-        body.addLayout(robot)
-
-        self.deck = SlotChooser(self.setup)
+    def _deck_card(self) -> QWidget:
+        box = card(self)
+        body = box.layout()
+        body.addWidget(heading("Deck", 3, box))
+        self.deck = SlotChooser(box)
         self.deck.slot_clicked.connect(self._slot_clicked)
         body.addWidget(self.deck)
 
         platforms = QHBoxLayout()
         self.platform_slots = QLineEdit(
-            ", ".join(map(str, self.state.platform_slots)), self.setup)
+            ", ".join(map(str, self.state.platform_slots)), box)
         self.platform_height = number_field(
-            self.setup, self.state.platform_height_mm, (0.0, 150.0), step=0.1)
-        self.platform_save = secondary_button("Save", self.setup)
+            box, self.state.platform_height_mm, (0.0, 150.0), step=0.1)
+        self.platform_save = secondary_button("Save", box)
         self.platform_save.clicked.connect(self._save_platforms)
         self.platform_slots.returnPressed.connect(self._save_platforms)
         platforms.addWidget(labeled("Platform slots", self.platform_slots), 1)
@@ -287,35 +407,40 @@ class SliceWindow(QMainWindow):
         platforms.addWidget(self.platform_save, 0,
                             Qt.AlignmentFlag.AlignBottom)
         body.addLayout(platforms)
+        return box
 
-        # The tip is put on by hand and then told to the robot
-        # (`Rig.register_manual_tip`); taking it off is the robot's eject.
+    def _tip_card(self) -> QWidget:
+        """The tip is put on by hand and then told to the robot
+        (`Rig.register_manual_tip`); taking it off is the robot's eject."""
+        box = card(self)
+        body = box.layout()
+        body.addWidget(heading("Tip", 3, box))
         tip = QHBoxLayout()
         self.tip_length = number_field(
-            self.setup, self.state.manual_tip_length_mm,
+            box, self.state.manual_tip_length_mm,
             manual_tip.LENGTH_RANGE_MM, decimals=2, step=0.1)
         self.tip_length.setToolTip(
             "From the end of the nozzle to the end of the tip.")
-        self.manual_tip_button = primary_button("Manual tip on", self.setup)
+        self.manual_tip_button = primary_button("Manual tip on", box)
         self.manual_tip_button.clicked.connect(self._manual_tip)
         tip.addWidget(labeled("Tip length, mm", self.tip_length))
         tip.addWidget(self.manual_tip_button, 1, Qt.AlignmentFlag.AlignBottom)
         body.addLayout(tip)
 
         tip_buttons = QHBoxLayout()
-        self.drop_button = secondary_button("Drop in place", self.setup)
+        self.drop_button = secondary_button("Drop in place", box)
         self.drop_button.clicked.connect(
             lambda: self._run(self.rig.drop_in_place, "dropping the tip"))
-        self.trash_button = secondary_button("Drop in trash", self.setup)
+        self.trash_button = secondary_button("Drop in trash", box)
         self.trash_button.clicked.connect(
             lambda: self._run(self.rig.drop_in_trash, "dropping the tip"))
         for button in (self.drop_button, self.trash_button):
             tip_buttons.addWidget(button)
         body.addLayout(tip_buttons)
-        self.tip_line = muted_label("", self.setup)
+        self.tip_line = muted_label("", box)
         reserve(self.tip_line)
         body.addWidget(self.tip_line)
-        return self.setup
+        return box
 
     def _calibration_card(self) -> QWidget:
         box = card(self)
@@ -526,6 +651,24 @@ class SliceWindow(QMainWindow):
         self.rig.forget()
         self.rig.lights = None
         self._pose = None
+        self._refresh()
+
+    def _save_address(self) -> None:
+        """The address typed, into settings.json, shared with the main
+        program (`address`); the robot looked at there at once."""
+        self.address_field.clearFocus()
+        try:
+            host, port = address.parse(self.address_field.text())
+            self.rig.set_address(host, port)
+            address.save(host, port)
+        except (ValueError, SliceRefused, OSError) as exc:
+            self.refuse(str(exc))
+            return
+        self.address_field.setText(address.shown(host, port))
+        self._robot_word = "Connecting to the robot…"
+        self._pose = None
+        self.tell("Address saved.")
+        self._look()
         self._refresh()
 
     def _home(self) -> None:
@@ -1065,10 +1208,8 @@ class SliceWindow(QMainWindow):
                  for name, value in zip("XYZ", self._pose)])
         self._show_marks(self._microscope_map() if self._microscope_shown()
                          else None)
-        # Folded once, as the tip goes on: it opens again for a change of deck.
-        if tip_on and not self._tip_was_on:
-            self.setup.set_open(False)
-        self._tip_was_on = tip_on
+        self.address_save.setEnabled(not rig.lease.busy)
+        self._show_steps()
 
     def closeEvent(self, event) -> None:
         if self.rig.lease.busy:

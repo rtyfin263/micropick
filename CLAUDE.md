@@ -926,6 +926,19 @@ A click is the one move not at the travel height (`Motion.slide_to`): straight
 across at the tool's height, refused unless the tool is in the picture
 (`click_refusal`), so it never crosses the deck.
 
+Its window is a row of steps (SLICE_PLAN §9), Connect › Deck › Tip › Work
+(`slices.steps`, no Qt), a page of cards beside the picture for each, the
+`StepBar` over it and the `Footer` under it: a step's done mark and first unmet
+need come from the facts each time (`steps.state`), never a visit, so a run of the
+program later asks what a person sees; it opens on the first not done; a step whose
+need is not met has that need's banner ("Connect the robot first.", Go to Connect)
+and its cards disabled; Next only while the step is done. Work, the hand controls,
+is never done. A new step (heights, the tool calibration) is added to `steps` with
+its needs. The robot's address is typed on Connect and saved into the main
+program's `settings.json` (`slices.address`, only `robot_host` and `robot_port`):
+both programs drive the same OT-2, so changed in either, both use it; a new
+address forgets the robot session (`Rig.set_address`), refused under a job.
+
 It has three cameras (`slices.cameras`): the microscope, the map's and a click's;
 the upper one on the gantry; the lower one, here for the washing plate with the
 brush (counting its cuboids), shown whole, not at the main program's crop 0.5.

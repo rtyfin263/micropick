@@ -139,6 +139,24 @@ class Rig:
 
     # -- the robot session ---------------------------------------------------
 
+    @property
+    def address(self) -> tuple[str | None, int]:
+        return self._host, self._port
+
+    def set_address(self, host: str, port: int) -> None:
+        """Talk to the robot at `host`:`port` from the next look: the robot
+        session of the old address is forgotten. The mock keeps its robot.
+        Refused while a job has the robot."""
+        if self.lease.busy:
+            raise SliceRefused(self.lease.refusal)
+        changed = (host, int(port)) != (self._host, self._port)
+        self._host, self._port = host, int(port)
+        if changed and not self.mock:
+            self.api = None
+            self.forget()
+            self.lights = None
+            log.info("robot address now %s:%d", host, port)
+
     def _client(self):
         if self.api is None:
             from opentrons_api import ot2_api

@@ -1,0 +1,132 @@
+"""Slice picking's window is a row of steps, Connect › Deck › Tip › Work: it
+opens on the first not done, a step whose need is not met is dimmed under
+its banner, and Next waits for the step to be done."""
+
+import json
+import os
+import time
+
+import pytest
+
+pytest.importorskip("PySide6", reason="the gui extra is not installed")
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication                     # noqa: E402
+
+from micropick.slices.mock import mock_robot                   # noqa: E402
+from micropick.slices.rig import Rig                           # noqa: E402
+from micropick.slices.store import SliceState                  # noqa: E402
+from micropick.slices.window import SliceWindow                # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def app():
+    return QApplication.instance() or QApplication([])
+
+
+def _until(app, done, timeout=10.0):
+    end = time.monotonic() + timeout
+    while not done():
+        assert time.monotonic() < end, "timed out"
+        app.processEvents()
+        time.sleep(0.01)
+
+
+def _window(app, tmp_path, monkeypatch, *, connected):
+    monkeypatch.setenv("MICROPICK_ROOT", str(tmp_path))
+    robot = mock_robot()
+    rig = Rig(SliceState(deck={}), api=robot, host="1.1.1.1", mock=True)
+    if connected:
+        rig.new_session()
+    else:
+        robot.powered = False           # the robot does not answer
+    window = SliceWindow(rig)
+    _until(app, lambda: window._looking is None and window._opening is None)
+    window._refresh()
+    return window
+
+
+def _close(window):
+    window._monitor.stop()
+    for worker in (window._worker, window._opening, window._looking,
+                   window._reading):
+        if worker is not None:
+            worker.wait(5000)
+    if window.camera is not None:
+        window.camera.close()
+    window.deleteLater()
+
+
+@pytest.fixture
+def unconnected(app, tmp_path, monkeypatch):
+    window = _window(app, tmp_path, monkeypatch, connected=False)
+    yield window
+    _close(window)
+
+
+@pytest.fixture
+def connected(app, tmp_path, monkeypatch):
+    window = _window(app, tmp_path, monkeypatch, connected=True)
+    yield window
+    _close(window)
+
+
+def test_not_connected_it_opens_on_connect_with_next_gray(unconnected):
+    window = unconnected
+    assert window.step == "connect"
+    assert window.side.currentWidget() is window.pages["connect"]
+    assert not window.footer.next.isEnabled()
+    assert window.footer.sentence.text() == "Connect the robot."
+    assert window.footer.back.isHidden()
+
+
+def test_a_step_needing_the_robot_is_dimmed_under_its_banner(unconnected):
+    window = unconnected
+    window.step_bar.chips[1].click()
+    assert window.step == "deck"
+    banner = window.page_banners["deck"]
+    assert not banner.isHidden()
+    assert banner.label.text() == "Connect the robot first."
+    assert banner.go.text() == "Go to Connect"
+    assert not window.page_bodies["deck"].isEnabled()
+    banner.go.click()
+    assert window.step == "connect"
+
+
+def test_connected_without_a_tip_it_opens_on_the_tip(connected):
+    window = connected
+    assert window.step == "tip"
+    chips = window.step_bar.chips
+    assert [chip.done for chip in chips] == [True, True, False, False]
+    assert window.page_banners["tip"].isHidden()
+    assert window.page_bodies["tip"].isEnabled()
+    assert not window.footer.next.isEnabled()
+    assert window.footer.sentence.text() == "Put the tip on and calibrate."
+
+
+def test_back_and_next_move_one_step(connected):
+    window = connected
+    window.footer.back.click()
+    assert window.step == "deck"
+    assert window.footer.next.isEnabled()
+    window.footer.next.click()
+    assert window.step == "tip"
+
+
+def test_the_address_is_saved_into_settings_json(unconnected, tmp_path):
+    window = unconnected
+    window.address_field.setText("169.254.10.20")
+    window.address_save.click()
+    saved = json.loads((tmp_path / "settings.json").read_text("utf-8"))
+    assert saved["robot_host"] == "169.254.10.20"
+    assert window.rig.address == ("169.254.10.20", 31950)
+
+
+def test_a_wrong_address_is_refused_and_nothing_saved(unconnected,
+                                                     tmp_path):
+    window = unconnected
+    window.address_field.setText("two words")
+    window.address_save.click()
+    assert not (tmp_path / "settings.json").exists()
+    assert window.rig.address == ("1.1.1.1", 31950)

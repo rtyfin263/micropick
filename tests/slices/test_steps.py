@@ -1,0 +1,97 @@
+"""Slice picking's steps are judged on the facts each time, and the robot's
+address is the main program's settings.json."""
+
+import json
+
+import pytest
+
+from micropick.slices import address
+from micropick.slices.mock import mock_robot
+from micropick.slices.rig import Rig, SliceRefused
+from micropick.slices.steps import STEPS, Facts, first_open, state
+from micropick.slices.store import SliceState
+
+
+def test_not_connected_opens_on_connect_and_the_rest_need_it():
+    facts = Facts()
+    assert first_open(facts) == "connect"
+    for step in ("deck", "tip", "work"):
+        need = state(step, facts)
+        assert need.need == "Connect the robot first."
+        assert need.need_step == "connect"
+    assert state("connect", facts).need == ""
+
+
+def test_connected_opens_on_the_tip():
+    facts = Facts(connected=True, tip_on=False)
+    assert state("connect", facts).done
+    assert state("deck", facts).done
+    assert not state("tip", facts).done
+    assert first_open(facts) == "tip"
+
+
+def test_the_tip_is_done_only_on_and_with_the_microscope_calibrated():
+    assert not state("tip", Facts(connected=True, tip_on=True)).done
+    assert not state("tip", Facts(connected=True, calibrated=True)).done
+    assert state("tip", Facts(connected=True, tip_on=True,
+                              calibrated=True)).done
+
+
+def test_work_is_never_done_so_everything_done_opens_on_it():
+    facts = Facts(connected=True, tip_on=True, calibrated=True)
+    assert not state("work", facts).done
+    assert first_open(facts) == STEPS[-1] == "work"
+
+
+@pytest.mark.parametrize("typed, wanted", [
+    ("169.254.10.20", ("169.254.10.20", 31950)),
+    ("169.254.10.20:31951", ("169.254.10.20", 31951)),
+    (" http://ot2.local:31950/ ", ("ot2.local", 31950)),
+])
+def test_an_address_as_typed(typed, wanted):
+    assert address.parse(typed) == wanted
+
+
+@pytest.mark.parametrize("typed", ["", "   ", "two words"])
+def test_not_an_address(typed):
+    with pytest.raises(ValueError):
+        address.parse(typed)
+
+
+def test_the_port_is_shown_only_when_not_the_robots_own():
+    assert address.shown("10.0.0.5", 31950) == "10.0.0.5"
+    assert address.shown("10.0.0.5", 8080) == "10.0.0.5:8080"
+    assert address.shown(None, 31950) == ""
+
+
+def test_saved_into_settings_json_keeping_the_rest(tmp_path, monkeypatch):
+    monkeypatch.setenv("MICROPICK_ROOT", str(tmp_path))
+    (tmp_path / "settings.json").write_text(json.dumps(
+        {"robot_host": "1.1.1.1", "clip_crop": 0.4}), encoding="utf-8")
+    address.save("169.254.10.20", 31950)
+    saved = json.loads((tmp_path / "settings.json").read_text("utf-8"))
+    assert saved["robot_host"] == "169.254.10.20"
+    assert saved["robot_port"] == 31950
+    assert saved["clip_crop"] == 0.4
+
+
+def test_a_new_address_forgets_the_robot_session(tmp_path, monkeypatch):
+    monkeypatch.setenv("MICROPICK_ROOT", str(tmp_path))
+    rig = Rig(SliceState(deck={}), api=mock_robot(), host="1.1.1.1")
+    rig.ready = True
+    rig.set_address("169.254.10.20", 31950)
+    assert rig.address == ("169.254.10.20", 31950)
+    assert rig.api is None
+    assert not rig.ready
+
+
+def test_the_address_is_not_changed_under_a_job(tmp_path, monkeypatch):
+    monkeypatch.setenv("MICROPICK_ROOT", str(tmp_path))
+    rig = Rig(SliceState(deck={}), api=mock_robot(), host="1.1.1.1")
+    lease = rig.lease.claim("jogging")
+    try:
+        with pytest.raises(SliceRefused):
+            rig.set_address("169.254.10.20", 31950)
+    finally:
+        lease.release()
+    assert rig.address == ("1.1.1.1", 31950)
