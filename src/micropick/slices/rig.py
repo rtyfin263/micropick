@@ -29,7 +29,7 @@ from ..hardware.robot_lease import RobotLease
 from ..workflows import manual as moves
 from ..workflows.jog import JogController, Reached
 from ..workflows.motion import Motion
-from . import calibration
+from . import calibration, manual_tip
 from .calibration import CalibrationRefused, PixelToRobot
 from .store import SliceState, save_state
 
@@ -44,6 +44,8 @@ REUSABLE_STATUSES = ("idle", "running", "paused")
 BLOW_OUT_RATE = 50.0
 RETURN_ABOVE_MM = 10.0
 DEFAULT_TIP_UL = 300.0
+# How far the robot's length of the manual tip may be from the one asked.
+LENGTH_TOL_MM = 0.05
 # The notebook's wait after a move: at 4 µm a pixel the arm is still
 # settling when the move ends.
 SETTLE_S = 1.0
@@ -268,13 +270,26 @@ class Rig:
             raise SliceRefused(f"The tip on came from slot {slot}: drop it "
                                f"first.")
 
+    def definition(self, load_name: str):
+        """A load name's definition: the manual tip's rack is made here
+        (`manual_tip`), anything else read as the main program reads it."""
+        return (manual_tip.definition_of(load_name)
+                or resolve_definition(load_name))
+
     def load(self, load_name: str, slot: int) -> None:
         """Tell the robot session what stands in `slot`, replacing what it
-        held. Moves nothing."""
+        held, and load it into every new one. Moves nothing."""
+        self._put(self.definition(load_name), slot)
+        self.state.deck[str(slot)] = load_name
+        self._save()
+
+    def _put(self, definition, slot: int):
+        """`definition` into `slot` of the robot session, replacing what it
+        held. Returns its entry. Moves nothing."""
         if not 1 <= slot <= 11:
             raise SliceRefused(f"Slot {slot} takes no labware.")
         self._rack_in_use(slot)
-        definition = resolve_definition(load_name)
+        load_name = definition.load_name
         current = self.labware.get(str(slot))
         if current is not None:
             self.api.move_labware(current.labware_id, "offDeck", verbose=False)
@@ -294,9 +309,8 @@ class Rig:
                     entry.offset[2] - self.state.platform_height_mm) > 1e-6):
             raise SliceRefused(f"The platform's height did not attach to "
                                f"{load_name} in slot {slot}: do not use it.")
-        self.state.deck[str(slot)] = load_name
-        self._save()
         log.info("loaded %s into slot %d", load_name, slot)
+        return entry
 
     def unload(self, slot: int) -> None:
         self._rack_in_use(slot)
@@ -310,11 +324,11 @@ class Rig:
     def tip_racks(self) -> list:
         """(slot, entry) of each tip rack on the deck."""
         return [(slot, entry) for slot, entry in sorted(self.labware.items())
-                if resolve_definition(entry.load_name).is_tiprack]
+                if self.definition(entry.load_name).is_tiprack]
 
     def plates(self) -> list:
         """As `Session.plates`: (slot, entry, definition) of all but racks."""
-        held = ((slot, entry, resolve_definition(entry.load_name))
+        held = ((slot, entry, self.definition(entry.load_name))
                 for slot, entry in sorted(self.labware.items()))
         return [item for item in held if not item[2].is_tiprack]
 
@@ -341,7 +355,7 @@ class Rig:
                 if entry.labware_id == state.labware_id:
                     slot, well = entry.slot, state.well
                     if length is None:
-                        length = tips.nominal_tip_length(entry.load_name)
+                        length = self._nominal_length(entry.load_name)
         self.tip = Tip(state.attached, slot, well, state.pickup, length)
         # A record not read says nothing of the count.
         if state.attached is not None:
@@ -361,31 +375,64 @@ class Rig:
         entry = self.labware.get(self.tip.slot or "")
         if entry is None:
             return DEFAULT_TIP_UL
-        wells = resolve_definition(entry.load_name).data.get("wells", {})
+        try:
+            wells = self.definition(entry.load_name).data.get("wells", {})
+        except LabwareError:
+            return DEFAULT_TIP_UL
         volume = next(iter(wells.values()), {}).get("totalLiquidVolume")
         return float(volume) if volume else DEFAULT_TIP_UL
 
-    def pick_up(self, slot: str, well: str) -> Reached:
-        """Refused over a tip, or a tip state not known: a second tip
-        pressed onto the first is a crash into the rack."""
+    def _nominal_length(self, load_name: str) -> float | None:
+        """The length below the nozzle when the robot's record does not say:
+        for the manual tip's rack its tipLength less the overlap last seen,
+        else the rack's whole tipLength (`tips.nominal_tip_length`)."""
+        rack = manual_tip.definition_of(load_name)
+        if rack is None:
+            return tips.nominal_tip_length(load_name)
+        return round(rack.data["parameters"]["tipLength"]
+                     - self.state.manual_tip_overlap_mm, 2)
+
+    def register_manual_tip(self, length_mm: float) -> Reached:
+        """Tell the robot that a tip of `length_mm` below the nozzle was put
+        on by hand: the head straight up where it stands, then a pickUpTip
+        of the manual tip's rack there, in the air (`manual_tip`). Refused
+        over a tip the robot holds, or a tip state not known. **Moves the
+        head up.**"""
+        low, high = manual_tip.LENGTH_RANGE_MM
+        length_mm = float(length_mm)
+        if not low <= length_mm <= high:
+            raise SliceRefused(f"The tip length has to be {low:g} to "
+                               f"{high:g} mm.")
         if self.read_tip().attached is not False:
-            raise SliceRefused("Drop the tip first." if self.tip.attached
+            raise SliceRefused("A tip is already on." if self.tip.attached
                                else "The tip state cannot be read.")
-        entry = self.labware.get(str(slot))
-        if entry is None or not resolve_definition(entry.load_name).is_tiprack:
-            raise SliceRefused(f"Slot {slot} holds no tip rack.")
-        if well not in resolve_definition(entry.load_name).wells:
-            raise SliceRefused(f"The rack has no tip {well}.")
-        self.motion.raise_tip()
+        state = self.state
+        rack_length = manual_tip.rack_tip_length(length_mm,
+                                                 state.manual_tip_overlap_mm)
+        slot = state.manual_tip_slot
+        self.motion.rise()
+        entry = self._put(manual_tip.definition(rack_length), slot)
+        offset = manual_tip.pick_up_offset(self.pose(), slot,
+                                           entry.offset or (0.0, 0.0, 0.0))
         try:
-            require_ok(self.api.pick_up_tip(entry.labware_id, well,
-                                            verbose=False),
-                       f"pick up tip {well}")
+            require_ok(self.api.pick_up_tip(entry.labware_id, manual_tip.WELL,
+                                            offset, verbose=False),
+                       "register the manual tip")
         finally:
             self.read_tip()
-        self.state.tip_well = well
+        state.manual_tip_length_mm = length_mm
+        said = f"Manual tip on: {length_mm:.2f} mm."
+        held = self.tip.length
+        if held is not None and abs(held - length_mm) > LENGTH_TOL_MM:
+            # The robot's own overlap: exact the next time.
+            state.manual_tip_overlap_mm = round(rack_length - held, 2)
+            said = (f"Manual tip on: the robot holds {held:.2f} mm, not "
+                    f"{length_mm:.2f}.")
+            log.warning("manual tip: the robot holds %.2f mm for %.2f asked; "
+                        "overlap now %.2f mm", held, length_mm,
+                        state.manual_tip_overlap_mm)
         self._save()
-        return self._reached(f"Tip {well} is on.")
+        return self._reached(said)
 
     def drop_in_place(self) -> Reached:
         try:

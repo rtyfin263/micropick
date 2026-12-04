@@ -1,8 +1,11 @@
-"""Slice picking's one window: the microscope's picture and a column of cards.
+"""Slice picking's one window: a camera's picture and a column of cards.
 
-One job at a time: `_run` claims the robot's lease, and a claim refused is
-said, never queued. A left click on the picture sends the tool there through
-`Rig.to_pixel`, a right click to the saved sample position. The keys are the
+The picture is one of three cameras (`cameras`), switched by the buttons
+over it, only the one shown open. One job at a time: `_run` claims the
+robot's lease, and a claim refused is said, never queued. A left click on
+the microscope's picture sends the tool there through `Rig.to_pixel`; on
+the upper or lower camera's a click moves nothing. A right click goes to the
+saved sample position. The keys are the
 main program's (`gui.keys`, as bound in Settings) and this page's own
 (`OWN_KEYS`), and none works while a field has the keyboard. Esc is Stop: the
 first asks the job to stop at its next safe point, a second within 10 s holds
@@ -24,13 +27,14 @@ from pathlib import Path
 import cv2
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QDialog,
-                               QDialogButtonBox, QFileDialog, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup,
+                               QDialog, QDialogButtonBox, QFileDialog,
+                               QGridLayout, QHBoxLayout,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QMainWindow, QMessageBox, QVBoxLayout, QWidget)
 
 from .. import paths
-from ..config.labware import LabwareError, resolve_definition
+from ..config.labware import LabwareError
 from ..gui import keys as key_actions
 from ..gui.labware_kinds import catalogue, facts, kind
 from ..gui.theme import SPACING
@@ -52,10 +56,11 @@ from ..gui.workers import Worker
 from ..hardware import devices
 from ..viz import overlays
 from ..workflows.jog import Reached
-from . import calibration
-from .mock import DEVICE as MOCK_DEVICE
-from .mock import open_mock_microscope
-from .rig import RESOLUTION, Rig, SliceRefused, open_microscope
+from . import calibration, cameras, manual_tip
+from .cameras import NAMES, ROLES
+from .mock import DEVICES as MOCK_DEVICES
+from .mock import open_mock_camera
+from .rig import RESOLUTION, Rig, SliceRefused
 
 __all__ = ["SliceWindow"]
 
@@ -74,6 +79,11 @@ OWN_KEYS = (("B", "Blow out", "_blow_out"),
             ("S", "Save frame", "_save_frame"))
 MOUSE_HELP = ("Click   tool goes there", "Right-click   go to sample",
               "Wheel   zoom", "Middle drag   pan", "Double-click   fit")
+# The upper and lower cameras' pictures: no map, so a click moves nothing.
+LOOK_HELP = MOUSE_HELP[1:]
+# A frame's file name starts with its camera's word; the microscope's
+# keeps "frame", as before there were three.
+FRAME_WORDS = {"microscope": "frame", "upper": "upper", "lower": "lower"}
 
 
 class _LabwareDialog(QDialog):
@@ -142,10 +152,16 @@ class SliceWindow(QMainWindow):
         self.rig = rig
         self.state = rig.state
         self.bindings = bindings or {}
+        # The camera open, its device and its role; `shown` is the role
+        # chosen, which `role` follows once the camera has opened.
         self.camera = None
         self.device: str | None = None
+        self.role: str | None = None
+        self.shown = (self.state.shown if self.state.shown in ROLES
+                      else "microscope")
         self._worker = None
         self._opening = None
+        self._opening_for: tuple | None = None
         self._looking = None
         self._reading = None
         self._lighting = None
@@ -165,6 +181,17 @@ class SliceWindow(QMainWindow):
 
         self.gauge = TipGauge(capacity_ul=300.0)
         self.view.add_top_left_widget(self.gauge)
+        self.role_buttons = {}
+        self.role_group = QButtonGroup(self)
+        self.role_group.setExclusive(True)
+        for role in ROLES:
+            button = secondary_button(NAMES[role])
+            button.setCheckable(True)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.clicked.connect(lambda _on, r=role: self._show_role(r))
+            self.role_group.addButton(button)
+            self.view.add_top_widget(button)
+            self.role_buttons[role] = button
         self.light_button = secondary_button("Light")
         self.light_button.setCheckable(True)
         self.light_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -215,13 +242,20 @@ class SliceWindow(QMainWindow):
     # -- the cards -----------------------------------------------------------
 
     def _camera_card(self) -> QWidget:
+        """Which attached device each camera is."""
         box = card(self)
-        row = QHBoxLayout()
-        row.addWidget(QLabel("Camera", box))
-        self.devices = select(box)
-        self.devices.activated.connect(self._device_chosen)
-        row.addWidget(self.devices, 1)
-        box.layout().addLayout(row)
+        box.layout().addWidget(heading("Cameras", 3, box))
+        grid = QGridLayout()
+        grid.setColumnStretch(1, 1)
+        self.devices = {}
+        for row, role in enumerate(ROLES):
+            grid.addWidget(QLabel(NAMES[role], box), row, 0)
+            chooser = select(box)
+            chooser.activated.connect(
+                lambda _index, r=role: self._device_chosen(r))
+            grid.addWidget(chooser, row, 1)
+            self.devices[role] = chooser
+        box.layout().addLayout(grid)
         return box
 
     def _setup_card(self) -> QWidget:
@@ -254,26 +288,28 @@ class SliceWindow(QMainWindow):
                             Qt.AlignmentFlag.AlignBottom)
         body.addLayout(platforms)
 
+        # The tip is put on by hand and then told to the robot
+        # (`Rig.register_manual_tip`); taking it off is the robot's eject.
         tip = QHBoxLayout()
-        self.rack = select(self.setup)
-        self.tip_well = QLineEdit(self.state.tip_well, self.setup)
-        self.tip_well.setFixedWidth(64)
-        self.tip_well.returnPressed.connect(self.tip_well.clearFocus)
-        tip.addWidget(labeled("Tip rack", self.rack), 1)
-        tip.addWidget(labeled("Tip", self.tip_well))
+        self.tip_length = number_field(
+            self.setup, self.state.manual_tip_length_mm,
+            manual_tip.LENGTH_RANGE_MM, decimals=2, step=0.1)
+        self.tip_length.setToolTip(
+            "From the end of the nozzle to the end of the tip.")
+        self.manual_tip_button = primary_button("Manual tip on", self.setup)
+        self.manual_tip_button.clicked.connect(self._manual_tip)
+        tip.addWidget(labeled("Tip length, mm", self.tip_length))
+        tip.addWidget(self.manual_tip_button, 1, Qt.AlignmentFlag.AlignBottom)
         body.addLayout(tip)
 
         tip_buttons = QHBoxLayout()
-        self.pick_up_button = secondary_button("Pick up", self.setup)
-        self.pick_up_button.clicked.connect(self._pick_up)
         self.drop_button = secondary_button("Drop in place", self.setup)
         self.drop_button.clicked.connect(
             lambda: self._run(self.rig.drop_in_place, "dropping the tip"))
         self.trash_button = secondary_button("Drop in trash", self.setup)
         self.trash_button.clicked.connect(
             lambda: self._run(self.rig.drop_in_trash, "dropping the tip"))
-        for button in (self.pick_up_button, self.drop_button,
-                       self.trash_button):
+        for button in (self.drop_button, self.trash_button):
             tip_buttons.addWidget(button)
         body.addLayout(tip_buttons)
         self.tip_line = muted_label("", self.setup)
@@ -571,13 +607,21 @@ class SliceWindow(QMainWindow):
                   "saving the platforms", then=lambda _r: self.tell(
                       "Platforms saved."))
 
-    def _pick_up(self) -> None:
-        slot = self.rack.currentData()
-        well = self.tip_well.text().strip().upper()
-        if slot is None:
-            self.refuse("Put a tip rack on the deck.")
+    def _manual_tip(self) -> None:
+        """Asked first: the robot is told a tip is on, and the head moves."""
+        length = self.tip_length.value()
+        self.tip_length.clearFocus()
+        answer = QMessageBox.question(
+            self, "Is the manual tip on?",
+            f"Put the manual tip on the pipette by hand first. The head goes "
+            f"straight up, and the robot is told a tip of {length:.2f} mm is "
+            f"on.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Yes)
+        if answer != QMessageBox.StandardButton.Yes:
             return
-        self._run(lambda: self.rig.pick_up(slot, well), "picking up a tip")
+        self._run(lambda: self.rig.register_manual_tip(length),
+                  "registering the manual tip")
 
     # -- liquid --------------------------------------------------------------
 
@@ -586,6 +630,7 @@ class SliceWindow(QMainWindow):
         state.volume_ul = self.volume.value()
         state.flow_rate = self.flow.value()
         state.well_offset = tuple(f.value() for f in self.offsets)
+        state.manual_tip_length_mm = self.tip_length.value()
 
     def _aspirate(self) -> None:
         self._keep_fields()
@@ -621,20 +666,30 @@ class SliceWindow(QMainWindow):
 
     # -- the picture ---------------------------------------------------------
 
+    def _microscope_shown(self) -> bool:
+        return self.camera is not None and self.role == "microscope"
+
     def _size(self) -> tuple[int, int]:
-        return tuple(self.camera.resolution) if self.camera else RESOLUTION
+        """The microscope's mode: the camera's while it is shown."""
+        return (tuple(self.camera.resolution) if self._microscope_shown()
+                else RESOLUTION)
+
+    def _microscope_map(self):
+        """The map of the microscope chosen, whichever camera is shown."""
+        return self.rig.pixel_map(self.state.device, self._size())
 
     def _picture_clicked(self, u: float, v: float) -> None:
         self.setFocus()
-        if self.camera is None:
+        if not self._microscope_shown():
             return
-        if self._run(lambda: self.rig.to_pixel(self.device, self._size(), u, v),
+        device, size = self.device, self._size()
+        if self._run(lambda: self.rig.to_pixel(device, size, u, v),
                      "moving the tool"):
             self._target = (u, v)
 
     def _calibrate(self) -> None:
-        if self.camera is None:
-            self.refuse("Choose a camera first.")
+        if not self._microscope_shown():
+            self.refuse("Show the microscope first.")
             return
         self._target = None
         self._run(self.rig.calibrate, "calibrating", run=True,
@@ -651,7 +706,8 @@ class SliceWindow(QMainWindow):
         if self._pose is not None:
             where = "_X{:.2f}_Y{:.2f}_Z{:.2f}".format(*self._pose)
         folder = self._frames_folder()
-        path = folder / f"frame_{stamp}{where}.png"
+        word = FRAME_WORDS.get(self.role, "frame")
+        path = folder / f"{word}_{stamp}{where}.png"
         frame = frame.copy()
 
         def write():
@@ -687,59 +743,128 @@ class SliceWindow(QMainWindow):
             self.rig._save()
             self._show_folder()
 
-    # -- the camera ----------------------------------------------------------
+    # -- the cameras ---------------------------------------------------------
+
+    def _chosen_devices(self) -> dict:
+        return {role: cameras.device_of(self.state, role) for role in ROLES}
 
     def _fill_devices(self) -> None:
-        names = ([MOCK_DEVICE] if self.rig.mock
+        """The attached devices in each camera's Select. A camera not chosen
+        yet is the device named for it, when one is attached: the
+        microscope's "Digital Microscope", and each mock device its own."""
+        names = (list(MOCK_DEVICES.values()) if self.rig.mock
                  else [d.name for d in devices.list_devices()])
-        self.devices.clear()
-        self.devices.addItems(names)
-        wanted = next((n for n in (self.state.device, "Digital Microscope",
-                                   MOCK_DEVICE) if n in names), None)
-        self.devices.setCurrentIndex(names.index(wanted) if wanted else -1)
-        if wanted:
-            self._open_device(wanted)
+        defaults = (MOCK_DEVICES if self.rig.mock
+                    else {"microscope": "Digital Microscope"})
+        chosen = self._chosen_devices()
+        for role in ROLES:
+            if chosen[role] is None and defaults.get(role) in names:
+                cameras.set_devices(self.state, cameras.assign(
+                    self._chosen_devices(), role, defaults[role]))
+        for chooser in self.devices.values():
+            chooser.clear()
+            chooser.addItems(names)
+        self._show_choices()
+        self._open_shown()
 
-    def _device_chosen(self, _index: int) -> None:
-        name = self.devices.currentText()
-        if name and name != self.device:
-            self._open_device(name)
+    def _show_choices(self) -> None:
+        for role, chooser in self.devices.items():
+            chooser.setCurrentIndex(chooser.findText(
+                cameras.device_of(self.state, role) or ""))
 
-    def _open_device(self, name: str) -> None:
-        if self._opening is not None:
+    def _device_chosen(self, role: str) -> None:
+        """`role`'s device chosen. The camera that had that device gets
+        `role`'s old one (`cameras.assign`)."""
+        name = self.devices[role].currentText()
+        if self.rig.lease.holding_run:
+            self.refuse("Robot busy.")
+            self._show_choices()
+            return
+        changed = cameras.assign(self._chosen_devices(), role, name)
+        if not changed:
+            return
+        cameras.set_devices(self.state, changed)
+        self.rig._save()
+        self._show_choices()
+        if self.shown in changed:
+            self._open_shown()
+
+    def _show_role(self, role: str) -> None:
+        """The buttons over the picture: `role`'s camera on screen."""
+        if role == self.shown:
             return
         if self.rig.lease.holding_run:
             self.refuse("Robot busy.")
-            self.devices.setCurrentText(self.device or "")
+            self._refresh()
+            return
+        self.shown = self.state.shown = role
+        self.rig._save()
+        self._open_shown()
+
+    def _open_shown(self) -> None:
+        """Open the shown camera on its device, closing the one open. While
+        one opens, the next is opened once it has (`_camera_open`)."""
+        if self._opening is not None:
+            return
+        role = self.shown
+        name = cameras.device_of(self.state, role)
+        if (self.camera is not None and role == self.role
+                and name == self.device):
             return
         old, self.camera = self.camera, None
         self.view.set_camera(None)
-        self.device = None
+        self.device = self.role = None
+        self._target = None
+        self._show_mouse_help(role)
+        if name is None:
+            if old is not None:
+                old.close()
+            self.refuse(f"Choose the {NAMES[role].lower()} camera's device.")
+            self._refresh()
+            return
+        mock, robot = self.rig.mock, self.rig.api
 
         def opened():
             if old is not None:
                 old.close()
-            return name, (open_mock_microscope(self.rig.api) if self.rig.mock
-                          else open_microscope(name))
+            camera = (open_mock_camera(role, name, robot) if mock
+                      else cameras.open_camera(role, name))
+            return role, name, camera
 
         worker = Worker(opened, background=True, what="opening the camera")
         worker.finished.connect(self._camera_open)
         worker.failed.connect(self._camera_failed)
         self._opening = worker
+        self._opening_for = (role, name)
         worker.start()
+        self._refresh()
 
     def _camera_open(self, opened: tuple) -> None:
         self._opening = None
-        name, camera = opened
-        self.camera, self.device = camera, name
-        self.state.device = name
+        role, name, camera = opened
+        self.camera, self.device, self.role = camera, name, role
         self.view.set_camera(camera)
+        # Another camera chosen while this one opened.
+        if (role != self.shown
+                or name != cameras.device_of(self.state, self.shown)):
+            self._open_shown()
+            return
         self._refresh()
 
     def _camera_failed(self, reason: str) -> None:
         self._opening = None
         self.refuse(reason)
+        # A choice made meanwhile is opened; the one that failed is not
+        # tried again by itself.
+        if self._opening_for != (self.shown, cameras.device_of(
+                self.state, self.shown)):
+            self._open_shown()
+            return
         self._refresh()
+
+    def _show_mouse_help(self, role: str) -> None:
+        self.view.set_mouse_help(MOUSE_HELP if role == "microscope"
+                                 else LOOK_HELP)
 
     # -- keys ----------------------------------------------------------------
 
@@ -829,7 +954,7 @@ class SliceWindow(QMainWindow):
     # -- what is shown -------------------------------------------------------
 
     def _map_line(self) -> str:
-        pixel_map = self.rig.pixel_map(self.device, self._size())
+        pixel_map = self._microscope_map()
         if pixel_map is None:
             return "Not calibrated."
         when = self.state.map_measured_at
@@ -857,18 +982,12 @@ class SliceWindow(QMainWindow):
         if shown == self._deck_shown:
             return
         self._deck_shown = shown
-        held = self.rack.currentData()
-        self.rack.clear()
-        if rig.ready:
-            for slot, _entry in rig.tip_racks():
-                self.rack.addItem(f"Slot {slot}", slot)
-        self.rack.setCurrentIndex(max(self.rack.findData(held), 0))
         self.wells.set_plates(rig.plates() if rig.ready else [])
         self.gauge.set_capacity(rig.tip_capacity)
         tiles = []
         for slot, entry in self.rig.labware.items():
             try:
-                definition = resolve_definition(entry.load_name)
+                definition = rig.definition(entry.load_name)
             except LabwareError:
                 tiles.append(DeckTile(int(slot), name=entry.load_name))
                 continue
@@ -876,6 +995,16 @@ class SliceWindow(QMainWindow):
                                   kind=kind(definition),
                                   facts=facts(definition)))
         self.deck.set_tiles(tiles)
+
+    def _tip_words(self) -> str:
+        """The tip on, as the robot holds it: "Manual tip on · 51.83 mm"."""
+        tip = self.rig.tip
+        entry = self.rig.labware.get(tip.slot or "")
+        name = ("Manual tip" if entry and manual_tip.is_manual(entry.load_name)
+                else f"Tip {tip.well or ''}".strip())
+        if tip.length is None:
+            return f"{name} on."
+        return f"{name} on · {tip.length:.2f} mm"
 
     def _refresh(self) -> None:
         rig = self.rig
@@ -896,7 +1025,9 @@ class SliceWindow(QMainWindow):
         for button in (self.platform_save, self.calibrate_button,
                        self.save_sample_button):
             button.setEnabled(free)
-        self.pick_up_button.setEnabled(free and rig.tip.attached is False)
+        # Told only while the robot knows there is no tip; ejected only
+        # while it knows there is one.
+        self.manual_tip_button.setEnabled(free and rig.tip.attached is False)
         for button in (self.drop_button, self.trash_button,
                        self.aspirate_button, self.blow_button):
             button.setEnabled(free and tip_on)
@@ -906,11 +1037,19 @@ class SliceWindow(QMainWindow):
         self.sample_button.setEnabled(free and self.state.sample is not None)
         self.well_button.setEnabled(free and self.wells.chosen() is not None)
         self.frame_button.setEnabled(self.camera is not None)
+        # A run reads the microscope (the calibration): no switch under it.
+        switchable = not rig.lease.holding_run
+        for role, button in self.role_buttons.items():
+            button.setChecked(role == self.shown)
+            button.setEnabled(switchable)
+        for chooser in self.devices.values():
+            chooser.setEnabled(switchable)
+        self.calibrate_button.setEnabled(free and self._microscope_shown())
 
         self.tip_line.setText(
             "" if not rig.ready else
             ("Tip state unknown." if rig.tip.attached is None else
-             f"Tip {rig.tip.well or ''} is on." if tip_on else "No tip on."))
+             self._tip_words() if tip_on else "No tip on."))
         sample = self.state.sample
         self.sample_line.setText(
             "Sample: not set." if sample is None else
@@ -924,7 +1063,8 @@ class SliceWindow(QMainWindow):
             self.view.set_position(
                 [f"{name} {value:.2f}"
                  for name, value in zip("XYZ", self._pose)])
-        self._show_marks(rig.pixel_map(self.device, self._size()))
+        self._show_marks(self._microscope_map() if self._microscope_shown()
+                         else None)
         # Folded once, as the tip goes on: it opens again for a change of deck.
         if tip_on and not self._tip_was_on:
             self.setup.set_open(False)

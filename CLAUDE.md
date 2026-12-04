@@ -926,6 +926,27 @@ A click is the one move not at the travel height (`Motion.slide_to`): straight
 across at the tool's height, refused unless the tool is in the picture
 (`click_refusal`), so it never crosses the deck.
 
+It has three cameras (`slices.cameras`): the microscope, the map's and a click's;
+the upper one on the gantry; the lower one, here for the washing plate with the
+brush (counting its cuboids), shown whole, not at the main program's crop 0.5.
+Which device each is lives in `slices.json` (the microscope's `device`, as
+before), chosen in the Cameras card, a device one camera's at most (the other
+swaps, `cameras.assign`); their modes are the bench's (`cameras.MODES`). One
+picture, switched by the buttons over it, only the camera shown open: three such
+streams are more than the USB takes. On the upper or lower camera's picture a
+click moves nothing and Calibrate is gray; no switch while a run holds the robot.
+
+There is no tip pick-up: the tip (the tool) is put on by hand. Manual tip on asks
+("Is the manual tip on?") and then tells the robot (`Rig.register_manual_tip`,
+`slices.manual_tip`): the head straight up where it stands (`Motion.rise`), then a
+pickUpTip in the air there of a one-tip rack made here, its tipLength in its load
+name (the length typed, "Tip length, mm", 300 µl tip's at the start, plus the
+robot's overlap last seen, which is read back and kept: the robot's own length is
+what holds). Without it the robot refuses to aspirate and its Z is the bare
+nozzle's. Manual tip on is clickable only while the robot knows no tip is on,
+Drop in place and Drop in trash only while it knows one is. The rack is never in
+the deck a new robot session loads.
+
 Light over the picture switches the rail lights, as the main program's: no lease,
 from what the robot reports, the button showing the robot's answer (`Rig.lights`,
 read at each look), gray while not known.

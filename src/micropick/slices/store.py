@@ -1,8 +1,8 @@
 """What Slice picking remembers: `slices.json`, beside `settings.json`.
 
-The computer's, like the settings, and no profile's: the map belongs to the
-microscope on this bench. A map is kept with the device and the resolution
-it was measured on, and used on no other (`Rig.pixel_map`).
+The computer's, like the settings, and no profile's: the cameras and the map
+belong to this bench. A map is kept with the device and the resolution it
+was measured on, and used on no other (`Rig.pixel_map`).
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..config.app_settings import settings_path
+from .manual_tip import DEFAULT_LENGTH_MM, DEFAULT_OVERLAP_MM
 
 __all__ = ["SliceState", "load_state", "save_state", "state_path"]
 
@@ -24,7 +25,12 @@ log = logging.getLogger(__name__)
 class SliceState(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
+    # Which attached device each camera is (`cameras`): `device` is the
+    # microscope's, the map's.
     device: str | None = None
+    upper_device: str | None = None
+    lower_device: str | None = None
+    shown: str = "microscope"                       # the camera on screen
     matrix: list[list[float]] | None = None         # 2 x 3, see calibration
     map_device: str | None = None
     map_resolution: tuple[int, int] | None = None
@@ -38,11 +44,16 @@ class SliceState(BaseModel):
 
     platform_slots: list[int] = Field(default_factory=lambda: [5, 8, 9])
     platform_height_mm: float = 64.2
-    # What a new robot session is loaded with: slot -> load name.
+    # What a new robot session is loaded with: slot -> load name. No tip
+    # rack: the tip is put on by hand (`manual_tip`).
     deck: dict[str, str] = Field(default_factory=lambda: {
-        "11": "opentrons_96_tiprack_300ul",
         "5": "corning_96_wellplate_360ul_flat"})
-    tip_well: str = "A1"
+
+    # The manual tip (`manual_tip`): its length as asked, the robot's own
+    # overlap as last seen, and the slot its rack is told to stand in.
+    manual_tip_length_mm: float = DEFAULT_LENGTH_MM
+    manual_tip_overlap_mm: float = DEFAULT_OVERLAP_MM
+    manual_tip_slot: int = Field(default=11, ge=1, le=11)
 
     # The count of what is in the tip, for the tip it was counted in.
     in_tip_ul: float = 0.0

@@ -1,0 +1,97 @@
+"""The manual tip: put on by hand, told to the robot by a pickUpTip in the
+air, where the head already is."""
+
+import numpy as np
+import pytest
+
+from micropick.slices import manual_tip
+from micropick.slices.mock import mock_robot
+from micropick.slices.rig import Rig, SliceRefused
+from micropick.slices.store import SliceState
+
+
+def test_the_rack_carries_its_tip_length_in_its_name():
+    rack = manual_tip.definition(59.3)
+    assert rack.is_tiprack
+    assert rack.wells == [manual_tip.WELL]
+    assert rack.data["parameters"]["tipLength"] == 59.3
+    again = manual_tip.definition_of(rack.load_name)
+    assert again.data == rack.data
+
+
+def test_another_load_name_is_no_manual_rack():
+    assert manual_tip.definition_of("opentrons_96_tiprack_300ul") is None
+    assert manual_tip.definition_of(manual_tip.PREFIX + "x") is None
+
+
+def test_the_rack_is_made_at_the_length_plus_the_overlap():
+    assert manual_tip.rack_tip_length(51.83, 7.47) == 59.3
+
+
+def test_the_offset_puts_the_nozzle_where_it_is():
+    nozzle = (300.0, 140.0, 180.0)
+    platform = (0.0, 0.0, 64.2)
+    offset = manual_tip.pick_up_offset(nozzle, 11, platform)
+    assert np.allclose(manual_tip.well_top(11, platform) + offset, nozzle)
+
+
+def test_slot_11s_first_tip_is_where_the_300ul_racks_is():
+    # Slot 11: x 132.5, y 271.5, A1 at (14.38, 74.24), its top 64.49 up.
+    assert np.allclose(manual_tip.well_top(11), (146.88, 345.74, 64.49))
+
+
+@pytest.fixture
+def rig(tmp_path, monkeypatch):
+    monkeypatch.setenv("MICROPICK_ROOT", str(tmp_path))
+    connected = Rig(SliceState(deck={}), api=mock_robot(), mock=True)
+    connected.new_session()
+    return connected
+
+
+def test_a_manual_tip_is_told_where_the_head_is(rig):
+    before = rig.pose()
+    rig.register_manual_tip(60.0)
+    assert rig.tip.attached is True
+    assert rig.tip.length == pytest.approx(60.0)
+    after = rig.pose()
+    # Straight up, no move across the deck.
+    assert after[:2] == pytest.approx(before[:2], abs=0.01)
+    assert after[2] >= before[2] - 0.01
+    assert rig.state.manual_tip_length_mm == 60.0
+    entry = rig.labware[str(rig.state.manual_tip_slot)]
+    assert manual_tip.is_manual(entry.load_name)
+    # Not something a new robot session loads.
+    assert str(rig.state.manual_tip_slot) not in rig.state.deck
+
+
+def test_a_tip_already_on_is_not_told_again(rig):
+    rig.register_manual_tip(60.0)
+    with pytest.raises(SliceRefused, match="already on"):
+        rig.register_manual_tip(60.0)
+
+
+def test_a_length_out_of_range_is_refused(rig):
+    with pytest.raises(SliceRefused, match="tip length"):
+        rig.register_manual_tip(500.0)
+    assert rig.tip.attached is not True
+
+
+def test_ejected_it_can_be_told_again(rig):
+    rig.register_manual_tip(60.0)
+    rig.drop_in_place()
+    assert rig.tip.attached is False
+    rig.register_manual_tip(55.0)
+    assert rig.tip.length == pytest.approx(55.0)
+
+
+def test_the_robots_own_length_is_said_and_kept_for_next_time(rig,
+                                                              monkeypatch):
+    """The robot's overlap differs from ours: what it holds is said, and the
+    overlap it used is the next time's."""
+    monkeypatch.setattr(rig, "_nominal_length",
+                        lambda load_name: 59.3 - 9.7)
+    said = rig.register_manual_tip(51.83).said
+    assert "49.60" in said and "51.83" in said
+    assert rig.state.manual_tip_overlap_mm == pytest.approx(9.7)
+    assert manual_tip.rack_tip_length(
+        51.83, rig.state.manual_tip_overlap_mm) == pytest.approx(61.53)
