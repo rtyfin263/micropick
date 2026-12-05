@@ -177,6 +177,7 @@ PTFE 膜碎片泡水後是透明的。可能的辨識方式依優先順序為偏
 - 每一格各自有「有沒有 platform」的開關，在 deck 圖上看得出來。**platform 高度只有一個數字**，所有 platform 共用。
 - Microscope 和 Lower camera 是固定設備（像主程式的 deck module），各有自己的**表面高度**。這兩個高度很不固定，所以先用預設值（沿用現有設定）或手動輸入，第 4 步再實際量。
 - 完成條件：有 Microscope 那格，deck 沒有問題。
+- （2026-12-04 完成）`slices/deck.py`、`Rig.set_slot`、`Rig.set_heights`。點一格開對話框選內容和 On a platform 開關；Heights 卡片有 Platform、Microscope surface、Lower camera surface 三個數字和一個 Save。兩個表面高度的預設值暫用 platform 高度 64.2 mm，還沒拿來移動，量到真值前請手動輸入。「deck 沒有問題」目前指：該載入的 labware 機器上有、裝置所在的格子機器上沒有 labware。
 
 ### 第 3 步：Tip（裝 tip 並校正）
 

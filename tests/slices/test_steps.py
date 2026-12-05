@@ -22,12 +22,24 @@ def test_not_connected_opens_on_connect_and_the_rest_need_it():
     assert state("connect", facts).need == ""
 
 
-def test_connected_opens_on_the_tip():
+def test_connected_without_the_microscope_opens_on_the_deck():
     facts = Facts(connected=True, tip_on=False)
     assert state("connect", facts).done
-    assert state("deck", facts).done
-    assert not state("tip", facts).done
-    assert first_open(facts) == "tip"
+    deck = state("deck", facts)
+    assert not deck.done
+    assert deck.todo == "Put the microscope on the deck."
+    assert first_open(facts) == "deck"
+
+
+def test_the_deck_is_done_with_the_microscope_and_no_problem():
+    placed = Facts(connected=True, tip_on=False, microscope_placed=True)
+    assert state("deck", placed).done
+    assert first_open(placed) == "tip"
+    problem = "Slot 5: corning_96_wellplate_360ul_flat is not loaded."
+    wrong = Facts(connected=True, microscope_placed=True,
+                  deck_problem=problem)
+    assert not state("deck", wrong).done
+    assert state("deck", wrong).todo == problem
 
 
 def test_the_tip_is_done_only_on_and_with_the_microscope_calibrated():
@@ -38,7 +50,8 @@ def test_the_tip_is_done_only_on_and_with_the_microscope_calibrated():
 
 
 def test_work_is_never_done_so_everything_done_opens_on_it():
-    facts = Facts(connected=True, tip_on=True, calibrated=True)
+    facts = Facts(connected=True, tip_on=True, calibrated=True,
+                  microscope_placed=True)
     assert not state("work", facts).done
     assert first_open(facts) == STEPS[-1] == "work"
 

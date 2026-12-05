@@ -94,24 +94,67 @@ def test_a_step_needing_the_robot_is_dimmed_under_its_banner(unconnected):
     assert window.step == "connect"
 
 
-def test_connected_without_a_tip_it_opens_on_the_tip(connected):
+def test_connected_without_the_microscope_it_opens_on_the_deck(connected):
     window = connected
-    assert window.step == "tip"
-    chips = window.step_bar.chips
-    assert [chip.done for chip in chips] == [True, True, False, False]
-    assert window.page_banners["tip"].isHidden()
-    assert window.page_bodies["tip"].isEnabled()
-    assert not window.footer.next.isEnabled()
-    assert window.footer.sentence.text() == "Put the tip on and calibrate."
-
-
-def test_back_and_next_move_one_step(connected):
-    window = connected
-    window.footer.back.click()
     assert window.step == "deck"
+    chips = window.step_bar.chips
+    assert [chip.done for chip in chips] == [True, False, False, False]
+    assert window.page_banners["deck"].isHidden()
+    assert window.page_bodies["deck"].isEnabled()
+    assert not window.footer.next.isEnabled()
+    assert window.footer.sentence.text() == "Put the microscope on the deck."
+
+
+def _until_free(app, window):
+    _until(app, lambda: window._worker is None
+           and not window.rig.lease.busy)
+
+
+def test_the_microscope_placed_the_deck_is_done(app, connected,
+                                                monkeypatch):
+    window = connected
+    _choose(monkeypatch, "microscope", platform=True)
+    window.deck.button(8).click()
+    _until_free(app, window)
+    window._refresh()
+    assert window.state.microscope_slot == 8
+    assert 8 in window.state.platform_slots
+    tile = window.deck.button(8).tile
+    assert tile.name == "Microscope"
+    assert tile.note == "On a platform"
+    assert window.step_bar.chips[1].done
     assert window.footer.next.isEnabled()
     window.footer.next.click()
     assert window.step == "tip"
+    assert window.footer.sentence.text() == "Put the tip on and calibrate."
+    window.footer.back.click()
+    assert window.step == "deck"
+
+
+def test_the_heights_are_saved(app, connected):
+    window = connected
+    window.platform_height.setValue(70.0)
+    window.surface_fields["microscope"].setValue(81.5)
+    window.surface_fields["lower_camera"].setValue(59.25)
+    window.heights_save.click()
+    _until_free(app, window)
+    state = window.state
+    assert (state.platform_height_mm, state.microscope_surface_mm,
+            state.lower_camera_surface_mm) == (70.0, 81.5, 59.25)
+
+
+def _choose(monkeypatch, chosen, *, platform):
+    """The slot dialog answered with `chosen` and the platform switch."""
+    from micropick.slices import window as window_module
+
+    def answered(self):
+        self.list.clearSelection()
+        self._current = chosen
+        self.platform.setChecked(platform)
+        self._accept()
+        return window_module.QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(window_module._SlotDialog, "exec", answered)
 
 
 def test_the_address_is_saved_into_settings_json(unconnected, tmp_path):

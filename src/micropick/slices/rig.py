@@ -29,7 +29,7 @@ from ..hardware.robot_lease import RobotLease
 from ..workflows import manual as moves
 from ..workflows.jog import JogController, Reached
 from ..workflows.motion import Motion
-from . import calibration, manual_tip
+from . import calibration, deck, manual_tip
 from .calibration import CalibrationRefused, PixelToRobot
 from .store import SliceState, save_state
 
@@ -296,10 +296,70 @@ class Rig:
 
     def load(self, load_name: str, slot: int) -> None:
         """Tell the robot session what stands in `slot`, replacing what it
-        held, and load it into every new one. Moves nothing."""
+        held (a device standing there included), and load it into every new
+        one. Moves nothing."""
         self._put(self.definition(load_name), slot)
         self.state.deck[str(slot)] = load_name
+        self._take_device_from(slot)
         self._save()
+
+    def _take_device_from(self, slot: int) -> None:
+        for device in deck.DEVICES:
+            if deck.slot_of(self.state, device) == slot:
+                setattr(self.state, f"{device}_slot", None)
+
+    def place_device(self, device: str, slot: int) -> None:
+        """`device` (`deck.DEVICES`) in `slot`, out of the slot it stood in,
+        what stood in `slot` taken off. Moves nothing."""
+        if device not in deck.DEVICES:
+            raise ValueError(device)
+        if slot not in deck.SLOTS:
+            raise SliceRefused(f"Slot {slot} takes no {deck.NAMES[device]}.")
+        if str(slot) in self.state.deck or str(slot) in self.labware:
+            self.unload(slot)
+        self._take_device_from(slot)
+        setattr(self.state, f"{device}_slot", slot)
+        self._save()
+        log.info("%s in slot %d", deck.NAMES[device], slot)
+
+    def set_slot(self, slot: int, contents: str, platform: bool) -> None:
+        """What stands in `slot` (`deck.contents`: a device, a load name or
+        "" for nothing) and whether on a platform, each changed only if it
+        differs. Moves nothing."""
+        if slot not in deck.SLOTS:
+            raise SliceRefused(f"Slot {slot} takes nothing.")
+        slots = set(self.state.platform_slots)
+        if platform != (slot in slots):
+            self.set_platforms(sorted(slots ^ {slot}),
+                               self.state.platform_height_mm)
+        if contents == deck.contents(self.state, slot):
+            return
+        if contents in deck.DEVICES:
+            self.place_device(contents, slot)
+        elif contents:
+            self.load(contents, slot)
+        else:
+            self.unload(slot)
+
+    def set_heights(self, platform_mm: float, microscope_mm: float,
+                    lower_camera_mm: float) -> None:
+        """The platforms' height and the devices' surfaces. Moves
+        nothing."""
+        state = self.state
+        state.microscope_surface_mm = float(microscope_mm)
+        state.lower_camera_surface_mm = float(lower_camera_mm)
+        if float(platform_mm) != state.platform_height_mm:
+            self.set_platforms(state.platform_slots, platform_mm)
+        else:
+            self._save()
+
+    def deck_problems(self) -> list[str]:
+        """`deck.problems` of the robot session; none while there is none."""
+        if not self.ready:
+            return []
+        rack = {entry.load_name for entry in self.labware.values()
+                if manual_tip.is_manual(entry.load_name)}
+        return deck.problems(self.state, self.labware, ignore=tuple(rack))
 
     def _put(self, definition, slot: int):
         """`definition` into `slot` of the robot session, replacing what it
@@ -337,6 +397,7 @@ class Rig:
             self.api.move_labware(current.labware_id, "offDeck", verbose=False)
         self.labware = labware.loaded_labware(self.api)
         self.state.deck.pop(str(slot), None)
+        self._take_device_from(slot)
         self._save()
 
     def tip_racks(self) -> list:

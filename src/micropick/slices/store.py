@@ -42,8 +42,16 @@ class SliceState(BaseModel):
     well_offset: tuple[float, float, float] = (-1.9, 0.7, 7.0)
     folder: str = ""
 
+    # Each slot on a platform or not; one height for all (`deck`).
     platform_slots: list[int] = Field(default_factory=lambda: [5, 8, 9])
     platform_height_mm: float = 64.2
+    # The fixed devices (`deck`): their slots, and their surfaces' Z as
+    # typed until measured (SLICE_PLAN §9, steps 2 and 4). The platform's
+    # height at the start.
+    microscope_slot: int | None = Field(default=None, ge=1, le=11)
+    lower_camera_slot: int | None = Field(default=None, ge=1, le=11)
+    microscope_surface_mm: float = 64.2
+    lower_camera_surface_mm: float = 64.2
     # What a new robot session is loaded with: slot -> load name. No tip
     # rack: the tip is put on by hand (`manual_tip`).
     deck: dict[str, str] = Field(default_factory=lambda: {

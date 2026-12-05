@@ -19,7 +19,6 @@ there takes the program down (`gui.workers.base`).
 from __future__ import annotations
 
 import logging
-import re
 import time
 from datetime import datetime
 from pathlib import Path
@@ -45,6 +44,7 @@ from ..gui.theme.factory import (card, danger_button, heading, labeled,
                                  select)
 from ..gui.widgets.banner import Banner
 from ..gui.widgets.camera_view import CameraView
+from ..gui.widgets.controls import Switch
 from ..gui.widgets.feed_row import FeedRow
 from ..gui.widgets.footer import Footer
 from ..gui.widgets.jog_pad import JogPad, step_chip_text, step_ink
@@ -60,6 +60,7 @@ from ..hardware import devices
 from ..viz import overlays
 from ..workflows.jog import Reached
 from . import address, calibration, cameras, manual_tip, steps
+from . import deck as slice_deck
 from .cameras import NAMES, ROLES
 from .mock import DEVICES as MOCK_DEVICES
 from .mock import open_mock_camera
@@ -83,10 +84,10 @@ OWN_KEYS = (("B", "Blow out", "_blow_out"),
             ("S", "Save frame", "_save_frame"))
 MOUSE_HELP = ("Click   tool goes there", "Right-click   go to sample",
               "Wheel   zoom", "Middle drag   pan", "Double-click   fit")
-# Beside a gray Next, when the step has no need unmet but is not done.
-NOT_DONE = {"connect": "Connect the robot.",
-            "deck": "Set up the deck.",
-            "tip": "Put the tip on and calibrate."}
+# Under a device's name in a slot's list: what its slot is for.
+DEVICE_USES = {"microscope": "The slice, under the microscope",
+               "lower_camera": "The washing plate, over the lower camera"}
+HEIGHT_SPAN = (0.0, 150.0)
 # The upper and lower cameras' pictures: no map, so a click moves nothing.
 LOOK_HELP = MOUSE_HELP[1:]
 # A frame's file name starts with its camera's word; the microscope's
@@ -94,15 +95,19 @@ LOOK_HELP = MOUSE_HELP[1:]
 FRAME_WORDS = {"microscope": "frame", "upper": "upper", "lower": "lower"}
 
 
-class _LabwareDialog(QDialog):
-    """What stands in a slot: a search over every definition, the usual ones
-    first. `chosen` is the load name, "" for Empty slot."""
+class _SlotDialog(QDialog):
+    """What stands in a slot and whether on a platform: the microscope, the
+    lower camera, then a search over every definition, the usual ones first.
+    `chosen` is `deck.contents`' word (a device, a load name, "" for Empty
+    slot), `platform` the switch."""
 
-    def __init__(self, slot: int, current: str | None, parent: QWidget):
+    def __init__(self, slot: int, current: str, platform: bool,
+                 parent: QWidget):
         super().__init__(parent)
         self.setWindowTitle(f"Slot {slot}")
-        self.resize(460, 520)
+        self.resize(460, 560)
         self.chosen: str | None = None
+        self._current = current
         _custom, known = catalogue()
         names = ([n for n in FREQUENT if n in known]
                  + sorted(n for n in known if n not in FREQUENT))
@@ -112,6 +117,13 @@ class _LabwareDialog(QDialog):
         self.search.textChanged.connect(self._filter)
         column.addWidget(self.search)
         self.list = QListWidget(self)
+        for device in slice_deck.DEVICES:
+            item = QListWidgetItem(f"{slice_deck.NAMES[device]}\n"
+                                   f"{DEVICE_USES[device]}")
+            item.setData(Qt.ItemDataRole.UserRole, device)
+            self.list.addItem(item)
+            if device == current:
+                self.list.setCurrentItem(item)
         for name in names:
             definition = known[name]
             item = QListWidgetItem(f"{definition.display_name}\n"
@@ -122,13 +134,15 @@ class _LabwareDialog(QDialog):
                 self.list.setCurrentItem(item)
         self.list.itemDoubleClicked.connect(lambda _item: self._accept())
         column.addWidget(self.list, 1)
+        self.platform = Switch("On a platform", checked=platform,
+                               parent=self)
+        column.addWidget(self.platform)
         buttons = QDialogButtonBox(self)
         put = buttons.addButton("Put in slot",
                                 QDialogButtonBox.ButtonRole.AcceptRole)
         put.setDefault(True)
         empty = buttons.addButton("Empty slot",
                                   QDialogButtonBox.ButtonRole.DestructiveRole)
-        empty.setEnabled(current is not None)
         buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
         put.clicked.connect(self._accept)
         empty.clicked.connect(self._empty)
@@ -143,10 +157,12 @@ class _LabwareDialog(QDialog):
             item.setHidden(not all(w in found.lower() for w in words))
 
     def _accept(self) -> None:
+        # Nothing chosen in the list: what stands there stays, so the
+        # platform alone can be switched.
         item = self.list.currentItem()
-        if item is not None:
-            self.chosen = item.data(Qt.ItemDataRole.UserRole)
-            self.accept()
+        self.chosen = (item.data(Qt.ItemDataRole.UserRole) if item is not None
+                       else self._current)
+        self.accept()
 
     def _empty(self) -> None:
         self.chosen = ""
@@ -225,7 +241,7 @@ class SliceWindow(QMainWindow):
         self.side = QStackedWidget()
         self.side.setMinimumWidth(SIDE_WIDTH + 16)
         cards = {"connect": (self._robot_card, self._camera_card),
-                 "deck": (self._deck_card,),
+                 "deck": (self._deck_card, self._heights_card),
                  "tip": (self._tip_card, self._calibration_card),
                  "work": (self._liquid_card, self._well_card,
                           self._frames_card)}
@@ -293,9 +309,12 @@ class SliceWindow(QMainWindow):
 
     def _facts(self) -> Facts:
         rig = self.rig
+        problems = rig.deck_problems()
         return Facts(connected=rig.ready,
                      tip_on=rig.tip.attached if rig.ready else None,
-                     calibrated=self._microscope_map() is not None)
+                     calibrated=self._microscope_map() is not None,
+                     microscope_placed=self.state.microscope_slot is not None,
+                     deck_problem=problems[0] if problems else "")
 
     def _show_step(self, step: str) -> None:
         self._step_chosen = True
@@ -341,7 +360,7 @@ class SliceWindow(QMainWindow):
                                        next_enabled=navigation[2])
         self.footer.set_reason(
             "" if current.done or last
-            else current.need or NOT_DONE[self.step])
+            else current.need or current.todo)
 
     # -- the cards -----------------------------------------------------------
 
@@ -387,26 +406,47 @@ class SliceWindow(QMainWindow):
         return box
 
     def _deck_card(self) -> QWidget:
+        """Each slot's contents and platform, by a click on it
+        (`_SlotDialog`)."""
         box = card(self)
         body = box.layout()
         body.addWidget(heading("Deck", 3, box))
+        body.addWidget(muted_label("Click a slot to choose what stands in "
+                                   "it.", box))
         self.deck = SlotChooser(box)
         self.deck.slot_clicked.connect(self._slot_clicked)
         body.addWidget(self.deck)
+        return box
 
-        platforms = QHBoxLayout()
-        self.platform_slots = QLineEdit(
-            ", ".join(map(str, self.state.platform_slots)), box)
+    def _heights_card(self) -> QWidget:
+        """The platforms' one height and the devices' surfaces, as typed
+        until measured; one Save (Enter in a field)."""
+        box = card(self)
+        body = box.layout()
+        body.addWidget(heading("Heights", 3, box))
+        grid = QGridLayout()
+        grid.setColumnStretch(1, 1)
+        state = self.state
         self.platform_height = number_field(
-            box, self.state.platform_height_mm, (0.0, 150.0), step=0.1)
-        self.platform_save = secondary_button("Save", box)
-        self.platform_save.clicked.connect(self._save_platforms)
-        self.platform_slots.returnPressed.connect(self._save_platforms)
-        platforms.addWidget(labeled("Platform slots", self.platform_slots), 1)
-        platforms.addWidget(labeled("Height, mm", self.platform_height))
-        platforms.addWidget(self.platform_save, 0,
-                            Qt.AlignmentFlag.AlignBottom)
-        body.addLayout(platforms)
+            box, state.platform_height_mm, HEIGHT_SPAN)
+        self.surface_fields = {
+            device: number_field(
+                box, getattr(state, f"{device}_surface_mm"), HEIGHT_SPAN)
+            for device in slice_deck.DEVICES}
+        rows = [("Platform, mm", self.platform_height)] + [
+            (f"{slice_deck.NAMES[device]} surface, mm", field)
+            for device, field in self.surface_fields.items()]
+        for row, (text, field) in enumerate(rows):
+            grid.addWidget(QLabel(text, box), row, 0)
+            grid.addWidget(field, row, 2)
+            field.lineEdit().returnPressed.connect(self._save_heights)
+        body.addLayout(grid)
+        save = QHBoxLayout()
+        save.addStretch(1)
+        self.heights_save = secondary_button("Save", box)
+        self.heights_save.clicked.connect(self._save_heights)
+        save.addWidget(self.heights_save)
+        body.addLayout(save)
         return box
 
     def _tip_card(self) -> QWidget:
@@ -723,32 +763,27 @@ class SliceWindow(QMainWindow):
         if slot == 12:
             self.refuse("Slot 12 is the trash.")
             return
-        entry = self.rig.labware.get(str(slot))
-        dialog = _LabwareDialog(slot, entry.load_name if entry else None, self)
+        dialog = _SlotDialog(slot, slice_deck.contents(self.state, slot),
+                             slot in self.state.platform_slots, self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        if dialog.chosen:
-            self._run(lambda: self.rig.load(dialog.chosen, slot),
-                      "loading labware")
-        else:
-            self._run(lambda: self.rig.unload(slot), "emptying the slot")
+        chosen, platform = dialog.chosen, dialog.platform.isChecked()
+        # The page worked on stays shown when it becomes done: the lower
+        # camera may still be to place.
+        self._step_chosen = True
+        self._run(lambda: self.rig.set_slot(slot, chosen, platform),
+                  "setting the slot")
 
-    def _save_platforms(self) -> None:
-        text = self.platform_slots.text()
-        try:
-            slots = sorted({int(word) for word in re.split(r"[,\s]+", text)
-                            if word})
-        except ValueError:
-            self.refuse("Write the platform's slots as numbers: 5, 8, 9.")
-            return
-        if any(not 1 <= slot <= 11 for slot in slots):
-            self.refuse("Slots go from 1 to 11.")
-            return
-        height = self.platform_height.value()
-        self.platform_slots.clearFocus()
-        self._run(lambda: self.rig.set_platforms(slots, height),
-                  "saving the platforms", then=lambda _r: self.tell(
-                      "Platforms saved."))
+    def _save_heights(self) -> None:
+        platform = self.platform_height.value()
+        surfaces = [self.surface_fields[device].value()
+                    for device in slice_deck.DEVICES]
+        for field in (self.platform_height, *self.surface_fields.values()):
+            field.clearFocus()
+        self._step_chosen = True
+        self._run(lambda: self.rig.set_heights(platform, *surfaces),
+                  "saving the heights",
+                  then=lambda _r: self.tell("Heights saved."))
 
     def _manual_tip(self) -> None:
         """Asked first: the robot is told a tip is on, and the head moves."""
@@ -1119,25 +1154,47 @@ class SliceWindow(QMainWindow):
     def _show_deck(self) -> None:
         """What depends on the labware's definitions, read from disk: only
         when the deck or the tip changed, not at each jog step."""
-        rig = self.rig
+        rig, state = self.rig, self.state
         shown = (rig.ready, rig.tip.slot, tuple(sorted(
-            (slot, entry.labware_id) for slot, entry in rig.labware.items())))
+            (slot, entry.labware_id) for slot, entry in rig.labware.items())),
+            tuple(state.platform_slots),
+            tuple(slice_deck.slot_of(state, d) for d in slice_deck.DEVICES))
         if shown == self._deck_shown:
             return
         self._deck_shown = shown
         self.wells.set_plates(rig.plates() if rig.ready else [])
         self.gauge.set_capacity(rig.tip_capacity)
+        self.deck.set_tiles(self._deck_tiles())
+
+    def _deck_tiles(self) -> list[DeckTile]:
+        """Each slot: the device standing there, else the labware the robot
+        holds, the manual tip's rack left out (it stands in the air); a
+        platform said under it."""
+        rig, state = self.rig, self.state
         tiles = []
-        for slot, entry in self.rig.labware.items():
+        for slot in slice_deck.SLOTS:
+            on_platform = slot in state.platform_slots
+            note = "On a platform" if on_platform else ""
+            device = slice_deck.device_in(state, slot)
+            entry = rig.labware.get(str(slot))
+            if device is not None:
+                tiles.append(DeckTile(slot, name=slice_deck.NAMES[device],
+                                      kind="dish", note=note))
+                continue
+            if entry is None or manual_tip.is_manual(entry.load_name):
+                tiles.append(DeckTile(slot, platform="Platform"
+                                      if on_platform else ""))
+                continue
             try:
                 definition = rig.definition(entry.load_name)
             except LabwareError:
-                tiles.append(DeckTile(int(slot), name=entry.load_name))
+                tiles.append(DeckTile(slot, name=entry.load_name, note=note))
                 continue
-            tiles.append(DeckTile(int(slot), name=definition.display_name,
+            tiles.append(DeckTile(slot, name=definition.display_name,
                                   kind=kind(definition),
-                                  facts=facts(definition)))
-        self.deck.set_tiles(tiles)
+                                  facts=facts(definition), note=note))
+        tiles.append(DeckTile(slice_deck.TRASH_SLOT, kind="trash"))
+        return tiles
 
     def _tip_words(self) -> str:
         """The tip on, as the robot holds it: "Manual tip on · 51.83 mm"."""
@@ -1165,7 +1222,7 @@ class SliceWindow(QMainWindow):
         self.pad.set_enabled_reason(free, "" if free else reason)
 
         self._show_deck()
-        for button in (self.platform_save, self.calibrate_button,
+        for button in (self.heights_save, self.calibrate_button,
                        self.save_sample_button):
             button.setEnabled(free)
         # Told only while the robot knows there is no tip; ejected only

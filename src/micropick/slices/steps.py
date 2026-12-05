@@ -15,7 +15,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-__all__ = ["Facts", "STEPS", "State", "TITLES", "first_open", "state"]
+__all__ = ["Facts", "STEPS", "State", "TITLES", "TODO", "first_open",
+           "state"]
 
 STEPS = ("connect", "deck", "tip", "work")
 TITLES = {"connect": "Connect", "deck": "Deck", "tip": "Tip",
@@ -29,6 +30,8 @@ class Facts:
     connected: bool = False          # a robot session that takes commands
     tip_on: bool | None = None       # None: the robot's record not read
     calibrated: bool = False         # the microscope's map, for its device
+    microscope_placed: bool = False  # the microscope's slot chosen (`deck`)
+    deck_problem: str = ""           # the first of `deck.problems`
 
 
 @dataclass(frozen=True)
@@ -37,6 +40,14 @@ class State:
     # The first need not met: the sentence, and the step that meets it.
     need: str = ""
     need_step: str = ""
+    # Beside a gray Next while no need is unmet: what is left to do here.
+    todo: str = ""
+
+
+# What is left to do on a step not done, its needs met.
+TODO = {"connect": "Connect the robot.",
+        "deck": "Put the microscope on the deck.",
+        "tip": "Put the tip on and calibrate."}
 
 
 # What each step needs, in order: (fact met, sentence, step that meets it).
@@ -51,8 +62,8 @@ def _done(step: str, facts: Facts) -> bool:
     if step == "connect":
         return facts.connected
     if step == "deck":
-        # Step 2 adds the microscope's slot to this.
-        return facts.connected
+        return (facts.connected and facts.microscope_placed
+                and not facts.deck_problem)
     if step == "tip":
         return facts.connected and facts.tip_on is True and facts.calibrated
     return False
@@ -61,7 +72,11 @@ def _done(step: str, facts: Facts) -> bool:
 def state(step: str, facts: Facts) -> State:
     unmet = next(((sentence, where) for met, sentence, where
                   in _needs(step, facts) if not met), ("", ""))
-    return State(_done(step, facts), *unmet)
+    done = _done(step, facts)
+    todo = ("" if done or unmet[0] else
+            facts.deck_problem if step == "deck" and facts.deck_problem
+            else TODO.get(step, ""))
+    return State(done, *unmet, todo)
 
 
 def first_open(facts: Facts) -> str:

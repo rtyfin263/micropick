@@ -939,6 +939,17 @@ program's `settings.json` (`slices.address`, only `robot_host` and `robot_port`)
 both programs drive the same OT-2, so changed in either, both use it; a new
 address forgets the robot session (`Rig.set_address`), refused under a job.
 
+Its Deck (`slices.deck`, no Qt) is a slot clicked, then what stands in it: the
+Microscope, the Lower camera, a labware or nothing, and a switch On a platform
+(`Rig.set_slot`); one platform height for all slots. What a slot is for comes
+from what stands there, never a setting: the microscope's slot is the slice's,
+the lower camera's the washing plate's. The two devices are this program's,
+never told to the robot, each in one slot at most, a labware there taken off;
+each has a surface Z typed on the Heights card until step 4 measures it, and no
+part of the jog envelope. Deck is done with the microscope placed and no
+`deck.problems` (a labware the robot session should hold and does not, or one
+where a device stands). A page worked on stays shown when it becomes done.
+
 It has three cameras (`slices.cameras`): the microscope, the map's and a click's;
 the upper one on the gantry; the lower one, here for the washing plate with the
 brush (counting its cuboids), shown whole, not at the main program's crop 0.5.
