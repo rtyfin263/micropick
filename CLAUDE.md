@@ -932,7 +932,12 @@ lies on the bottom; the liquid over it changes nothing). Find focus
 (`slices.focus`, `Rig.focus`, a run) finds it: the tool straight down from 0.5 mm
 over to 0.5 mm under where it stands (`Motion.to_height`), each frame's Laplacian
 variance about the corner, a parabola at the best, then there from above; back
-where it started if stopped. Left on for 5 minutes (`ALIGN_LIMIT_MS`) it turns
+where it started if stopped. An automatic measurement (Find focus, Calibrate,
+what measures the tool) starts only with what it measures in the middle half of
+the picture each way and moves the tool at most 3 mm across or down from where
+it stood (`slices.limits`, up free); else, and when the focus lies past what was
+looked at, it stops, the tool back, and asks in a box, not a toast
+(`limits.NeedsHand`), for the tool to be brought near the focus by hand. Left on for 5 minutes (`ALIGN_LIMIT_MS`) it turns
 itself off and says so in a box, not modal; it is turned on again by hand. A pair is the pose read and the pixel found there, never sorted into
 place; a point not found stops it and the tool goes back; nothing is stored unless
 `judge` and `verify` pass, a map of another device or resolution is not used. Each

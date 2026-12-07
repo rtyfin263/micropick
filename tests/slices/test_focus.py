@@ -51,6 +51,7 @@ def rig(tmp_path, monkeypatch):
     monkeypatch.setenv("MICROPICK_ROOT", str(tmp_path))
     monkeypatch.setattr(Rig._corner_at, "__defaults__", (0.0,))
     monkeypatch.setattr(rig_module, "FOCUS_SETTLE_S", 0.0)
+    monkeypatch.setattr(rig_module, "FRAMES_AFTER_SETTLING", 0)
     connected = Rig(SliceState(deck={}), api=mock_robot(), mock=True)
     connected.new_session()
     return connected
@@ -79,3 +80,43 @@ def test_stopped_the_tool_goes_back(rig):
     finally:
         camera.close()
     assert rig.pose()[2] == pytest.approx(start[2], abs=0.01)
+
+
+def test_off_the_middle_it_asks_for_a_hand(rig):
+    from micropick.slices.limits import NeedsHand
+    start = (START[0] + 2.0, START[1], FOCUS_Z)    # ~500 px to one side
+    rig.api._pos = np.array(start)
+    camera = open_mock_microscope(rig.api)
+    try:
+        with pytest.raises(NeedsHand, match="middle of the picture"):
+            rig.focus(camera, cancel=threading.Event())
+    finally:
+        camera.close()
+    assert rig.pose() == pytest.approx(start, abs=0.01)
+
+
+def test_the_focus_past_the_range_asks_for_a_hand(rig):
+    from micropick.slices.limits import NeedsHand
+    start = (START[0], START[1], FOCUS_Z + 0.6)
+    rig.api._pos = np.array(start)
+    camera = open_mock_microscope(rig.api)
+    try:
+        with pytest.raises(NeedsHand, match="by hand"):
+            rig.focus(camera, cancel=threading.Event())
+    finally:
+        camera.close()
+    assert rig.pose()[2] == pytest.approx(start[2], abs=0.01)
+
+
+def test_the_limits():
+    from micropick.slices.limits import off_middle, too_far
+    assert off_middle((800, 600), (1600, 1200)) == ""
+    assert off_middle((1150, 850), (1600, 1200)) == ""
+    assert off_middle((1250, 600), (1600, 1200))
+    assert off_middle((800, 100), (1600, 1200))
+    start = (294.0, 133.0, 93.0)
+    assert too_far(start, (296.0, 135.0, 93.0)) == ""      # 2.8 mm across
+    assert too_far(start, (297.0, 135.0, 93.0))            # 3.6 mm across
+    assert too_far(start, (294.0, 133.0, 90.5)) == ""      # 2.5 mm down
+    assert too_far(start, (294.0, 133.0, 89.5))            # 3.5 mm down
+    assert too_far(start, (294.0, 133.0, 99.0)) == ""      # up is free

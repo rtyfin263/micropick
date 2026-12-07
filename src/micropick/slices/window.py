@@ -63,6 +63,7 @@ from ..viz import overlays
 from ..workflows.jog import Reached
 from . import address, calibration, cameras, manual_tip, steps
 from .corner import Corner, find_corner
+from .limits import NeedsHand
 from . import deck as slice_deck
 from .cameras import NAMES, ROLES
 from .mock import DEVICES as MOCK_DEVICES
@@ -344,6 +345,7 @@ class SliceWindow(QMainWindow):
         self._align_limit.setInterval(ALIGN_LIMIT_MS)
         self._align_limit.timeout.connect(self._align_too_long)
         self._align_notice: QMessageBox | None = None
+        self._hand_notice: QMessageBox | None = None
 
         self._monitor = QTimer(self)
         self._monitor.setInterval(LOOK_MS)
@@ -712,9 +714,13 @@ class SliceWindow(QMainWindow):
         self._refresh()
 
     def _job_failed(self, reason: str) -> None:
+        error = getattr(self._worker, "error", None)
         self._job_ended()
         self._target = None
-        self.refuse(reason)
+        if isinstance(error, NeedsHand):
+            self._ask_by_hand(reason)
+        else:
+            self.refuse(reason)
         self._read_pose()
         self._refresh()
 
@@ -1275,6 +1281,15 @@ class SliceWindow(QMainWindow):
             self.align_line.setText("")
         self._show_marks(self._microscope_map() if self._microscope_shown()
                          else None)
+
+    def _ask_by_hand(self, words: str) -> None:
+        """An automatic measurement stopped for the operator's hand: said in
+        a box, not modal, so nothing waits on it."""
+        box = QMessageBox(QMessageBox.Icon.Information, "Adjust by hand",
+                          words, QMessageBox.StandardButton.Ok, self)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        box.open()
+        self._hand_notice = box
 
     def _align_too_long(self) -> None:
         """Five minutes on: off, and said in a box over the window, not

@@ -234,3 +234,20 @@ def test_aligning_turns_itself_off_after_five_minutes(app, connected):
     assert window._align_limit.isActive()
     window.align_switch.setChecked(False)
     assert not window._align_limit.isActive()
+
+
+def test_a_stop_for_the_hand_is_said_in_a_box(app, connected):
+    import numpy as np
+
+    from micropick.slices.mock import START
+
+    window = connected
+    if window.role != "microscope" or window.camera is None:
+        pytest.skip("the mock microscope is not shown")
+    window.rig.api._pos = np.array((START[0] + 2.0, START[1], START[2]))
+    window._refresh()
+    window.focus_button.click()
+    _until_free(app, window)
+    assert window._hand_notice is not None
+    assert "middle of the picture" in window._hand_notice.text()
+    window._hand_notice.close()

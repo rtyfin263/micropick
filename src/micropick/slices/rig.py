@@ -29,7 +29,7 @@ from ..hardware.robot_lease import RobotLease
 from ..workflows import manual as moves
 from ..workflows.jog import JogController, Reached
 from ..workflows.motion import Motion
-from . import calibration, deck, focus, manual_tip
+from . import calibration, deck, focus, limits, manual_tip
 from .calibration import CalibrationRefused, PixelToRobot
 from .store import SliceState, save_state
 
@@ -654,7 +654,12 @@ class Rig:
         corner = self._corner_at(camera, settle_s=0.0)
         if corner is None:
             raise CalibrationRefused("The blade is not in the picture.")
+        self._in_the_middle(corner, camera)
         zs = focus.heights(float(start[2]))
+        lowest = (*start[:2], zs[-1])
+        problem = limits.too_far(start, lowest)
+        if problem:
+            raise limits.NeedsHand(problem)
         problem = next(filter(None, (self.motion.refused((*start[:2], z))
                                      for z in (zs[0], zs[-1]))), "")
         if problem:
@@ -671,6 +676,11 @@ class Rig:
             best, inside = focus.best_height(zs, scores)
             log.info("focus: %s", ", ".join(
                 f"{z:.2f} {s:.0f}" for z, s in zip(zs, scores)))
+            if not inside:
+                raise limits.NeedsHand(
+                    f"The blade is sharpest past the {focus.RANGE_MM:g} mm "
+                    f"looked at, near Z {best:.2f}. The tool is back: bring "
+                    f"it near the focus by hand, then Find focus again.")
             # From above, as the steps came.
             self.motion.to_height(best + focus.STEP_MM)
             reached = self.motion.to_height(best)
@@ -681,10 +691,15 @@ class Rig:
                     self.motion.to_height(float(start[2]))
                 except Exception as exc:                 # noqa: BLE001
                     log.warning("could not go back to the start: %s", exc)
-        if not inside:
-            return Reached(tuple(reached), f"Sharpest at the end of the range, "
-                           f"Z {best:.2f}: find the focus again from here.")
         return Reached(tuple(reached), f"Sharpest at Z {best:.2f}.")
+
+    @staticmethod
+    def _in_the_middle(corner, camera) -> None:
+        """An automatic measurement starts with the blade in the middle of
+        the picture (`limits`)."""
+        problem = limits.off_middle(corner.point, camera.resolution)
+        if problem:
+            raise limits.NeedsHand(problem)
 
     def _frame_at(self, camera, settle_s: float):
         time.sleep(settle_s)
@@ -699,6 +714,7 @@ class Rig:
         corner = self._corner_at(camera, settle_s=0.0)
         if corner is None:
             raise CalibrationRefused("The blade is not in the picture.")
+        self._in_the_middle(corner, camera)
         current = self.pixel_map(device, camera.resolution)
         scale = (current.mm_per_px if current
                  else calibration.NOMINAL_MM_PER_PX)
@@ -706,6 +722,10 @@ class Rig:
                                            spacing_mm, scale)
         targets = [start[:2] + offset
                    for offset in calibration.offsets(spacing_mm)]
+        far = next(filter(None, (limits.too_far(start, (*xy, start[2]))
+                                 for xy in targets)), "")
+        if far:
+            raise limits.NeedsHand(far)
         problem = problem or next(
             filter(None, (self.motion.refused((*xy, start[2]))
                           for xy in targets)), "")
