@@ -173,3 +173,64 @@ def test_a_wrong_address_is_refused_and_nothing_saved(unconnected,
     window.address_save.click()
     assert not (tmp_path / "settings.json").exists()
     assert window.rig.address == ("1.1.1.1", 31950)
+
+
+def test_aligning_the_blade_shows_the_long_cross_and_the_blade(app,
+                                                              connected):
+    """The switch swaps the short cross for a long one and draws the blade
+    found in the microscope's picture, magenta, with where its corner is."""
+    import numpy as np
+
+    from micropick.slices.mock import START
+    from micropick.slices.window import BLADE_COLOR, CROSS_COLOR
+
+    window = connected
+    window.rig.api._pos = np.array(START)    # a new session homes it
+    if window.role != "microscope" or window.camera is None:
+        pytest.skip("the mock microscope is not shown")
+    assert window.view.crosshair
+    window.align_switch.setChecked(True)
+    assert not window.view.crosshair
+    _until(app, lambda: window._found is not None)
+    colors = {item.color for item in window.view._overlay}
+    assert {CROSS_COLOR, BLADE_COLOR} <= colors
+    assert window.align_line.text().startswith("Corner ")
+    window.align_switch.setChecked(False)
+    assert window.view.crosshair
+    assert window.align_line.text() == ""
+    assert not {CROSS_COLOR, BLADE_COLOR} & {
+        item.color for item in window.view._overlay}
+
+
+def test_the_corner_said_from_the_middle():
+    from micropick.slices.corner import Corner, Line
+    from micropick.slices.window import alignment_words
+
+    def at(u, v):
+        return Corner(Line(v, 1.5708), Line(u, 0.0), (u, v), (0.3, 0.3))
+
+    assert alignment_words((1600, 1200), None) == "No blade found."
+    assert alignment_words((1600, 1200), at(801, 599)).startswith(
+        "Corner on the middle")
+    assert alignment_words((1600, 1200), at(812, 570)).startswith(
+        "Corner 12 px right, 30 px up of the middle")
+
+
+def test_aligning_turns_itself_off_after_five_minutes(app, connected):
+    from micropick.slices.window import ALIGN_LIMIT_MS, ALIGN_OFF_WORDS
+
+    window = connected
+    if window.role != "microscope" or window.camera is None:
+        pytest.skip("the mock microscope is not shown")
+    window.align_switch.setChecked(True)
+    assert window._align_limit.isActive()
+    assert window._align_limit.interval() == ALIGN_LIMIT_MS
+    window._align_limit.timeout.emit()         # five minutes later
+    assert not window.align_switch.isChecked()
+    assert window.view.crosshair
+    assert window._align_notice.text() == ALIGN_OFF_WORDS
+    window._align_notice.close()
+    window.align_switch.setChecked(True)       # on again: five more minutes
+    assert window._align_limit.isActive()
+    window.align_switch.setChecked(False)
+    assert not window._align_limit.isActive()

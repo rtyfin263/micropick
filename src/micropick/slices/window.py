@@ -20,10 +20,12 @@ from __future__ import annotations
 
 import logging
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
 import cv2
+import numpy as np
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup,
@@ -60,6 +62,7 @@ from ..hardware import devices
 from ..viz import overlays
 from ..workflows.jog import Reached
 from . import address, calibration, cameras, manual_tip, steps
+from .corner import Corner, find_corner
 from . import deck as slice_deck
 from .cameras import NAMES, ROLES
 from .mock import DEVICES as MOCK_DEVICES
@@ -88,6 +91,67 @@ MOUSE_HELP = ("Click   tool goes there", "Right-click   go to sample",
 DEVICE_USES = {"microscope": "The slice, under the microscope",
                "lower_camera": "The washing plate, over the lower camera"}
 HEIGHT_SPAN = (0.0, 150.0)
+# Aligning the blade by hand: how often the picture is looked at, the long
+# cross at the middle and the blade found, in colors of their own (BGR), and
+# how near the middle the corner counts as on it.
+ALIGN_MS = 250
+# Left on, it turns itself off after this: it looks at every frame.
+ALIGN_LIMIT_MS = 5 * 60 * 1000
+ALIGN_OFF_WORDS = ("Align the blade was on for 5 minutes and is now off. "
+                   "Turn it on again to go on.")
+CROSS_COLOR = (0, 215, 255)          # amber
+BLADE_COLOR = (255, 0, 255)          # magenta
+ON_THE_MIDDLE_PX = 3
+
+
+def _line_across(size, rho: float, theta: float) -> np.ndarray:
+    """The ends of x cos(theta) + y sin(theta) = rho, far past the frame."""
+    width, height = size
+    reach = 2.0 * (width + height)
+    normal = np.array((np.cos(theta), np.sin(theta)))
+    along = np.array((-normal[1], normal[0]))
+    middle = normal * rho
+    return np.rint([middle - along * reach,
+                    middle + along * reach]).astype(np.int32)
+
+
+def alignment_marks(size, found: Corner | None) -> list:
+    """The long cross through the middle of a frame of `size`, and the
+    blade's two edges and corner when found."""
+    width, height = size
+    cx, cy = width / 2, height / 2
+    marks = [overlays.Polyline(points=np.array(line, np.int32), closed=False,
+                               color=CROSS_COLOR, thickness=1)
+             for line in (((0, int(cy)), (width - 1, int(cy))),
+                          ((int(cx), 0), (int(cx), height - 1)))]
+    if found is not None:
+        for edge in (found.across, found.up):
+            marks.append(overlays.Polyline(
+                points=_line_across(size, edge.rho, edge.theta),
+                closed=False, color=BLADE_COLOR, thickness=1))
+        u, v = found.point
+        marks.append(overlays.Circle(center=(round(u), round(v)),
+                                     radius=12, color=BLADE_COLOR,
+                                     thickness=2))
+    return marks
+
+
+def alignment_words(size, found: Corner | None) -> str:
+    """Where the corner is from the middle, as the picture shows it."""
+    if found is None:
+        return "No blade found."
+    width, height = size
+    dx = found.point[0] - width / 2
+    dy = found.point[1] - height / 2
+    tilt = f"tilt {found.tilt_deg:.1f}°"
+    if max(abs(dx), abs(dy)) <= ON_THE_MIDDLE_PX:
+        return f"Corner on the middle · {tilt}"
+    parts = []
+    if abs(dx) > ON_THE_MIDDLE_PX:
+        parts.append(f"{abs(dx):.0f} px {'right' if dx > 0 else 'left'}")
+    if abs(dy) > ON_THE_MIDDLE_PX:
+        parts.append(f"{abs(dy):.0f} px {'down' if dy > 0 else 'up'}")
+    return f"Corner {', '.join(parts)} of the middle · {tilt}"
 # The upper and lower cameras' pictures: no map, so a click moves nothing.
 LOOK_HELP = MOUSE_HELP[1:]
 # A frame's file name starts with its camera's word; the microscope's
@@ -267,6 +331,19 @@ class SliceWindow(QMainWindow):
         self._navigation: tuple | None = None
         self._bind_keys()
         QApplication.instance().focusChanged.connect(self._focus_moved)
+
+        self._found: Corner | None = None
+        self._finding: Future | None = None
+        self._finder = ThreadPoolExecutor(1, thread_name_prefix="blade")
+        self._crosshair_before = True
+        self._align_timer = QTimer(self)
+        self._align_timer.setInterval(ALIGN_MS)
+        self._align_timer.timeout.connect(self._look_for_blade)
+        self._align_limit = QTimer(self)
+        self._align_limit.setSingleShot(True)
+        self._align_limit.setInterval(ALIGN_LIMIT_MS)
+        self._align_limit.timeout.connect(self._align_too_long)
+        self._align_notice: QMessageBox | None = None
 
         self._monitor = QTimer(self)
         self._monitor.setInterval(LOOK_MS)
@@ -489,6 +566,19 @@ class SliceWindow(QMainWindow):
         self.map_line = muted_label("", box)
         self.map_line.setWordWrap(True)
         column.addWidget(self.map_line)
+        self.align_switch = Switch("Align the blade", parent=box)
+        self.align_switch.setToolTip(
+            "A long cross at the middle of the picture and the blade found.")
+        self.align_switch.toggled.connect(self._align_toggled)
+        column.addWidget(self.align_switch)
+        self.align_line = muted_label("", box)
+        reserve(self.align_line)
+        column.addWidget(self.align_line)
+        self.focus_button = secondary_button("Find focus", box)
+        self.focus_button.setToolTip(
+            "The tool up and down 0.5 mm to where the blade is sharpest.")
+        self.focus_button.clicked.connect(self._find_focus)
+        column.addWidget(self.focus_button)
         self.calibrate_button = primary_button("Calibrate", box)
         self.calibrate_button.clicked.connect(self._calibrate)
         column.addWidget(self.calibrate_button)
@@ -874,6 +964,14 @@ class SliceWindow(QMainWindow):
                   camera=self.camera, device=self.device,
                   spacing_mm=calibration.SPACING_MM)
 
+    def _find_focus(self) -> None:
+        if not self._microscope_shown():
+            self.refuse("Show the microscope first.")
+            return
+        self._target = None
+        self._run(self.rig.focus, "finding the focus", run=True,
+                  camera=self.camera)
+
     def _save_frame(self) -> None:
         ok, frame = self.camera.read() if self.camera else (False, None)
         if not ok:
@@ -1137,7 +1235,9 @@ class SliceWindow(QMainWindow):
             return "Not calibrated."
         when = self.state.map_measured_at
         date = when.astimezone().strftime("%d %b %H:%M") if when else "?"
-        return f"Calibrated {date} · {pixel_map.mm_per_px * 1000:.2f} µm/px"
+        line = f"Calibrated {date} · {pixel_map.mm_per_px * 1000:.2f} µm/px"
+        z = self.state.map_z_mm
+        return line if z is None else f"{line} · Z {z:.2f}"
 
     def _show_marks(self, pixel_map) -> None:
         marks = []
@@ -1149,7 +1249,65 @@ class SliceWindow(QMainWindow):
             u, v = self._target
             marks.append(overlays.Circle(center=(int(u), int(v)), radius=5,
                                          color=(0, 0, 255), fill=True))
+        if self._aligning():
+            marks.extend(alignment_marks(self._size(), self._found))
         self.view.set_overlay_items(marks)
+
+    # -- aligning the blade by hand ------------------------------------------
+
+    def _aligning(self) -> bool:
+        return self.align_switch.isChecked() and self._microscope_shown()
+
+    def _align_toggled(self, on: bool) -> None:
+        """On, the long cross takes the short one's place; off, the short
+        one is as it was."""
+        if on:
+            self._crosshair_before = self.view.crosshair
+            self.view.crosshair = False
+            self._align_timer.start()
+            self._align_limit.start()
+            self._look_for_blade()
+        else:
+            self._align_timer.stop()
+            self._align_limit.stop()
+            self.view.crosshair = self._crosshair_before
+            self._found = None
+            self.align_line.setText("")
+        self._show_marks(self._microscope_map() if self._microscope_shown()
+                         else None)
+
+    def _align_too_long(self) -> None:
+        """Five minutes on: off, and said in a box over the window, not
+        modal to the program, so nothing waits on it."""
+        self.align_switch.setChecked(False)
+        notice = QMessageBox(QMessageBox.Icon.Information, "Align the blade",
+                             ALIGN_OFF_WORDS, QMessageBox.StandardButton.Ok,
+                             self)
+        notice.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        notice.open()
+        self._align_notice = notice
+
+    def _look_for_blade(self) -> None:
+        """The corner found in the latest frame, off the GUI thread: one
+        look at a time, the next one on the frame shown then."""
+        if self._finding is not None:
+            if not self._finding.done():
+                return
+            try:
+                self._found = self._finding.result()
+            except Exception as exc:                  # noqa: BLE001
+                log.warning("looking for the blade: %s", exc)
+                self._found = None
+            self._finding = None
+            if self._aligning():
+                self.align_line.setText(alignment_words(self._size(),
+                                                        self._found))
+                self._show_marks(self._microscope_map())
+        if not self._aligning():
+            return
+        ok, frame = self.camera.read()
+        if ok and frame is not None:
+            self._finding = self._finder.submit(find_corner, frame)
 
     def _show_deck(self) -> None:
         """What depends on the labware's definitions, read from disk: only
@@ -1245,6 +1403,8 @@ class SliceWindow(QMainWindow):
         for chooser in self.devices.values():
             chooser.setEnabled(switchable)
         self.calibrate_button.setEnabled(free and self._microscope_shown())
+        self.focus_button.setEnabled(free and self._microscope_shown())
+        self.align_switch.setEnabled(self._microscope_shown())
 
         self.tip_line.setText(
             "" if not rig.ready else
@@ -1276,6 +1436,9 @@ class SliceWindow(QMainWindow):
         self._keep_fields()
         self.rig._save()
         self._monitor.stop()
+        self._align_timer.stop()
+        self._align_limit.stop()
+        self._finder.shutdown(wait=False, cancel_futures=True)
         for worker in (self._looking, self._reading, self._opening,
                        self._lighting):
             if worker is not None:

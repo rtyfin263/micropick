@@ -324,6 +324,18 @@ class Motion:
             log(f"sliding to ({xy[0]:.3f}, {xy[1]:.3f}) at z {z:g}")
         return _straight(robot, xy, z)
 
+    def to_height(self, z: float, *, log=None) -> np.ndarray:
+        """Straight up or down where the tip stands, to `z` or the travel
+        height if `z` is above it. For the slices program's focus, a short
+        way over its fixed microscope, inside what the caller has checked.
+        Returns the pose reached."""
+        robot = self._need_robot()
+        x, y, _z = xyz(robot)
+        z = float(self.reachable((x, y, z))[2])
+        if log is not None:
+            log(f"tip to z {z:g}")
+        return _straight(robot, (x, y), z)
+
     def camera_to(self, xy, *, log=None) -> np.ndarray:
         """The tip up, then the gantry to `xy` at the travel height.
         Returns the pose reached."""

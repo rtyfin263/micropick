@@ -917,8 +917,23 @@ or `JogPanel`; `slices.rig.Rig` is its session, and it keeps its state in
 are not run together: a new robot session in one is a robot restarted for the other.
 
 Its map (`slices.calibration`) is affine, the robot's pose for a pixel, fitted
-from the V of `blade_template.png` at four points about where the tool stands, at
-its height. A pair is the pose read and the pixel found there, never sorted into
+from the corner of the L tool (`slices.corner`: where the lines of its two edges
+cross, Canny and Hough, a soft edge refused) at four points about where the tool
+stands, at its height, the lens not telecentric; again after the tool is put on
+again. Align the blade, a switch on the Calibration card, swaps the short
+crosshair for a long amber cross through the picture's middle and draws the corner
+found in magenta, its edges' lines and a ring, with "Corner 12 px right, 30 px up
+of the middle" under it, looked for off the GUI thread (`ALIGN_MS`, one look at a
+time) only while it is on and the microscope shown, for the operator to jog the
+corner onto the middle before Calibrate. The tool's Z at the calibration is kept
+(`map_z_mm`) and shown on the card: it is made at the height the tool is sharp
+with no plate, which through the dish's bottom is the membrane's (the membrane
+lies on the bottom; the liquid over it changes nothing). Find focus
+(`slices.focus`, `Rig.focus`, a run) finds it: the tool straight down from 0.5 mm
+over to 0.5 mm under where it stands (`Motion.to_height`), each frame's Laplacian
+variance about the corner, a parabola at the best, then there from above; back
+where it started if stopped. Left on for 5 minutes (`ALIGN_LIMIT_MS`) it turns
+itself off and says so in a box, not modal; it is turned on again by hand. A pair is the pose read and the pixel found there, never sorted into
 place; a point not found stops it and the tool goes back; nothing is stored unless
 `judge` and `verify` pass, a map of another device or resolution is not used. Each
 limit is a constant, kept because the notebook's bad fits sent a click to X -706.

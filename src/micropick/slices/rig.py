@@ -29,7 +29,7 @@ from ..hardware.robot_lease import RobotLease
 from ..workflows import manual as moves
 from ..workflows.jog import JogController, Reached
 from ..workflows.motion import Motion
-from . import calibration, deck, manual_tip
+from . import calibration, deck, focus, manual_tip
 from .calibration import CalibrationRefused, PixelToRobot
 from .store import SliceState, save_state
 
@@ -49,6 +49,8 @@ LENGTH_TOL_MM = 0.05
 # The notebook's wait after a move: at 4 µm a pixel the arm is still
 # settling when the move ends.
 SETTLE_S = 1.0
+# A focus step is a short move straight down: a shorter wait after it.
+FOCUS_SETTLE_S = 0.3
 FRAMES_AFTER_SETTLING = 2
 
 
@@ -638,25 +640,69 @@ class Rig:
             raise SliceRefused(problem)
         return Reached(tuple(self.motion.slide_to(target)))
 
-    def _blade_at(self, camera, template, settle_s: float = SETTLE_S):
+    def _corner_at(self, camera, settle_s: float = SETTLE_S):
         time.sleep(settle_s)
         frame = camera.read_after(time.monotonic(), skip=FRAMES_AFTER_SETTLING)
-        return calibration.find_blade(frame, template)
+        return calibration.find_corner(frame)
+
+    def focus(self, camera, *, cancel: threading.Event) -> Reached:
+        """The tool to the height where the blade is sharpest: down through
+        `focus.RANGE_MM` either side of where it stands, from the top, each
+        frame scored about the corner, then to the best. See `focus`. Back
+        where it started if stopped or failed."""
+        start = np.array(self.pose())
+        corner = self._corner_at(camera, settle_s=0.0)
+        if corner is None:
+            raise CalibrationRefused("The blade is not in the picture.")
+        zs = focus.heights(float(start[2]))
+        problem = next(filter(None, (self.motion.refused((*start[:2], z))
+                                     for z in (zs[0], zs[-1]))), "")
+        if problem:
+            raise CalibrationRefused(problem)
+        scores = []
+        done = False
+        try:
+            for z in zs:
+                if cancel.is_set():
+                    raise CalibrationRefused("Stopped. The tool is back.")
+                self.motion.to_height(z)
+                frame = self._frame_at(camera, FOCUS_SETTLE_S)
+                scores.append(focus.sharpness(frame, corner.point))
+            best, inside = focus.best_height(zs, scores)
+            log.info("focus: %s", ", ".join(
+                f"{z:.2f} {s:.0f}" for z, s in zip(zs, scores)))
+            # From above, as the steps came.
+            self.motion.to_height(best + focus.STEP_MM)
+            reached = self.motion.to_height(best)
+            done = True
+        finally:
+            if not done:
+                try:
+                    self.motion.to_height(float(start[2]))
+                except Exception as exc:                 # noqa: BLE001
+                    log.warning("could not go back to the start: %s", exc)
+        if not inside:
+            return Reached(tuple(reached), f"Sharpest at the end of the range, "
+                           f"Z {best:.2f}: find the focus again from here.")
+        return Reached(tuple(reached), f"Sharpest at Z {best:.2f}.")
+
+    def _frame_at(self, camera, settle_s: float):
+        time.sleep(settle_s)
+        return camera.read_after(time.monotonic(), skip=FRAMES_AFTER_SETTLING)
 
     def calibrate(self, camera, device: str, spacing_mm: float, *,
                   cancel: threading.Event) -> Reached:
         """The tool round four points about where it stands, at its height,
         and the map from what was seen. See `calibration`. It ends back at
         the start, however it ends. Stores nothing unless all of it passes."""
-        template = calibration.load_template()
         start = np.array(self.pose())
-        match = self._blade_at(camera, template, settle_s=0.0)
-        if match is None:
+        corner = self._corner_at(camera, settle_s=0.0)
+        if corner is None:
             raise CalibrationRefused("The blade is not in the picture.")
         current = self.pixel_map(device, camera.resolution)
         scale = (current.mm_per_px if current
                  else calibration.NOMINAL_MM_PER_PX)
-        problem = calibration.room_refusal(match, camera.resolution,
+        problem = calibration.room_refusal(corner.point, camera.resolution,
                                            spacing_mm, scale)
         targets = [start[:2] + offset
                    for offset in calibration.offsets(spacing_mm)]
@@ -672,14 +718,14 @@ class Rig:
                 if cancel.is_set():
                     raise CalibrationRefused("Stopped. Nothing was saved.")
                 reached = self.motion.slide_to(xy)
-                seen = self._blade_at(camera, template)
+                seen = self._corner_at(camera)
                 if seen is None:
                     raise CalibrationRefused(
                         f"The blade was lost at point {number}. Nothing was "
                         f"saved.")
                 log.info("point %d: robot (%.3f, %.3f), pixel (%.1f, %.1f), "
-                         "score %.2f", number, reached[0], reached[1],
-                         *seen.point, seen.score)
+                         "tilt %.2f°", number, reached[0], reached[1],
+                         *seen.point, seen.tilt_deg)
                 pairs.append((tuple(reached[:2]), seen.point))
         finally:
             try:
@@ -688,7 +734,7 @@ class Rig:
                 log.warning("could not go back to the start: %s", exc)
 
         pixel_map, residual = calibration.judge(pairs)
-        back = self._blade_at(camera, template)
+        back = self._corner_at(camera)
         if back is None:
             raise CalibrationRefused("The blade was lost back at the start. "
                                      "Nothing was saved.")
@@ -700,6 +746,7 @@ class Rig:
         state.map_device = device
         state.map_resolution = tuple(camera.resolution)
         state.map_measured_at = datetime.now(timezone.utc)
+        state.map_z_mm = float(start[2])
         self._save()
         log.info("calibrated: %.2f µm per pixel, fit %.3f mm, back at the "
                  "start %.3f mm", pixel_map.mm_per_px * 1000, residual, gap)

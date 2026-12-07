@@ -3,10 +3,10 @@
 import numpy as np
 import pytest
 
-from micropick.slices.calibration import (CalibrationRefused, Match,
-                                          PixelToRobot, click_refusal,
-                                          find_blade, judge, load_template,
+from micropick.slices.calibration import (CalibrationRefused, PixelToRobot,
+                                          click_refusal, find_corner, judge,
                                           offsets, room_refusal, verify)
+from micropick.slices.mock import l_corner
 
 # The notebook's last calibration, of mirrored frames.
 TRUE = PixelToRobot(((0.0038953175, -0.0000685829, 291.0435928),
@@ -82,15 +82,15 @@ def test_the_point_back_at_the_start_has_to_agree():
 
 
 def test_no_room_in_the_picture_is_said_before_moving():
-    middle = Match(494, 294, 612, 612, 0.9)
-    assert room_refusal(middle, FRAME, 0.5) == ""
-    assert room_refusal(Match(10, 294, 612, 612, 0.9), FRAME, 0.5)
-    assert room_refusal(Match(494, 580, 612, 612, 0.9), FRAME, 0.5)
+    assert room_refusal((800, 600), FRAME, 0.5) == ""
+    assert room_refusal((250, 600), FRAME, 0.5)
+    assert room_refusal((800, 1000), FRAME, 0.5)
+    assert room_refusal((1400, 200), FRAME, 0.5)
 
 
 @pytest.mark.parametrize("spacing", [0.05, 1.5])
 def test_a_step_out_of_range_is_refused(spacing):
-    assert room_refusal(Match(494, 294, 612, 612, 0.9), FRAME, spacing)
+    assert room_refusal((800, 600), FRAME, spacing)
 
 
 def test_a_click_needs_the_tool_in_the_picture():
@@ -103,16 +103,46 @@ def test_a_target_past_the_picture_is_refused():
     assert click_refusal(TRUE, START, (START[0] + 50, START[1]), FRAME)
 
 
-def test_the_template_is_found_where_it_was_put_and_its_apex_said():
-    template = load_template()
-    frame = np.zeros((1200, 1600), np.uint8)
-    frame[100:100 + 612, 300:300 + 612] = template
-    match = find_blade(frame, template)
-    assert (match.x, match.y) == (300, 100)
-    assert match.point == (300 + 306 + 200, 100 + 306)
+@pytest.mark.parametrize("where", [(800.3, 600.7), (420.0, 380.5),
+                                   (1250.6, 860.2)])
+def test_the_mock_l_is_found_where_it_was_drawn(where):
+    """Within a pixel: the edges Canny marks sit half a pixel to one side,
+    the same everywhere, so the map takes it in its offset."""
+    corner = find_corner(l_corner(FRAME, where))
+    assert corner is not None
+    assert np.hypot(*np.subtract(corner.point, where)) < 1.5
 
 
-def test_an_empty_picture_has_no_blade():
-    template = load_template()
-    assert find_blade(np.zeros((1200, 1600), np.uint8), template) is None
-    assert find_blade(np.zeros((100, 100), np.uint8), template) is None
+def test_an_empty_picture_has_no_corner():
+    assert find_corner(np.zeros((1200, 1600), np.uint8)) is None
+    assert find_corner(np.full((1200, 1600, 3), 128, np.uint8)) is None
+
+
+def test_a_calibration_on_the_mock_finds_the_true_map(tmp_path, monkeypatch):
+    """The whole round: four points and back, through `Rig.calibrate`."""
+    import threading
+
+    from micropick.slices.mock import START as MOCK_START
+    from micropick.slices.mock import (DEVICE, TRUE_MAP, mock_robot,
+                                       open_mock_microscope)
+    from micropick.slices.rig import Rig
+    from micropick.slices.store import SliceState, load_state
+
+    monkeypatch.setenv("MICROPICK_ROOT", str(tmp_path))
+    monkeypatch.setattr(Rig._corner_at, "__defaults__", (0.0,))
+    rig = Rig(SliceState(deck={}), api=mock_robot(), mock=True)
+    rig.new_session()
+    rig.api._pos = np.array(MOCK_START)  # a new session homes it
+    camera = open_mock_microscope(rig.api)
+    try:
+        reached = rig.calibrate(camera, DEVICE, 0.5,
+                                cancel=threading.Event())
+    finally:
+        camera.close()
+    assert reached.said == "Calibrated and saved."
+    kept = load_state()
+    assert kept.map_z_mm == pytest.approx(MOCK_START[2], abs=0.01)
+    found = PixelToRobot(tuple(map(tuple, kept.matrix)))
+    for pixel in [(400, 300), (800, 600), (1200, 900)]:
+        assert np.linalg.norm(found.robot(*pixel)
+                              - TRUE_MAP.robot(*pixel)) < 0.02

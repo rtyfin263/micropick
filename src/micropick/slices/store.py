@@ -35,6 +35,9 @@ class SliceState(BaseModel):
     map_device: str | None = None
     map_resolution: tuple[int, int] | None = None
     map_measured_at: datetime | None = None
+    # The tool's Z when the map was made: it holds at that height (the lens
+    # is not telecentric). None in a file from before.
+    map_z_mm: float | None = None
 
     sample: tuple[float, float, float] | None = None
     volume_ul: float = 100.0

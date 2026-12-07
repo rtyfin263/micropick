@@ -4,9 +4,16 @@ The microscope stands still and the tool moves in its picture, so one
 affine map holds for the whole field, with no gantry pose added: where the
 main program's `PixelMap` says what lies under a camera that rides on the
 gantry, this says where the robot has to be for the tool's point to sit on
-a pixel. The tool's point is the apex of its V, found by matching
-`blade_template.png`. The frames are the mirrored ones the operator sees
-(`rig.Mirrored`), so every pixel here is one of those.
+a pixel. The tool's point is the corner of its L, where the lines of its
+two edges cross (`corner.find_corner`). The frames are the mirrored ones the
+operator sees (`rig.Mirrored`), so every pixel here is one of those.
+
+The map holds at one height and for one mounting of the tool. The lens is
+not telecentric: off the middle of the picture the tool seen higher or lower
+seems to move sideways, so the map is made at the height the tool works at
+(the bench photos: 0.03 mm off at 0.5 mm higher or lower, near the middle).
+And a tool taken off and put on again has its corner elsewhere (0.3 mm on
+the bench): calibrate again after.
 
 What a bad map does
 -------------------
@@ -15,35 +22,42 @@ to clicks. Run through its code, two points left over from an earlier frame
 sent a corner of the picture to X 523, and a template stuck on something
 that does not move to X -706: a fit of four near-equal pixels has an
 enormous scale. So nothing is stored unless `judge` passes, and a click is
-checked again by `click_refusal`. Three things it did are gone on purpose:
+checked again by `click_refusal`. Two things it did are gone on purpose:
 
 - a pair is the pose read and the pixel found at that pose, never matched up
   by sorting, which made a turned camera look right and move the wrong way;
 - a point not found stops the calibration, where the notebook kept the
-  point of the frame before;
-- the match is the best one, not `groupRectangles`, which drops a match that
-  stands alone: a sharp peak is what a good match looks like.
+  point of the frame before.
 
-The limits are constants, to be set on the bench. No Qt and no robot here.
+The limits are constants, to be set on the bench: on the bench photos of
+2026-12-07 five points across the whole picture fitted within 0.017 mm, at
+3.81 µm per pixel. No Qt and no robot here.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 
-import cv2
 import numpy as np
 
-__all__ = ["CalibrationRefused", "Match", "PixelToRobot", "TEMPLATE_PATH",
-           "SPACING_MM", "SPACING_RANGE_MM", "MATCH_THRESHOLD", "check",
-           "click_refusal", "find_blade", "fit", "judge", "load_template",
-           "offsets", "room_refusal", "verify"]
+from .corner import Corner, find_corner
 
-TEMPLATE_PATH = Path(__file__).with_name("blade_template.png")
-# The V's apex, from the template's center.
-APEX_FROM_CENTER = (200, 0)
-MATCH_THRESHOLD = 0.7
+__all__ = [
+    "ROOM_PX",
+    "SPACING_MM",
+    "SPACING_RANGE_MM",
+    "CalibrationRefused",
+    "Corner",
+    "PixelToRobot",
+    "check",
+    "click_refusal",
+    "find_corner",
+    "fit",
+    "judge",
+    "offsets",
+    "room_refusal",
+    "verify",
+]
 
 # How far from the start the four points are, each way.
 SPACING_MM = 0.5
@@ -51,6 +65,9 @@ SPACING_RANGE_MM = (0.1, 1.0)
 # For the room check before anything has been measured: the scale of the
 # microscope as last calibrated by the notebook.
 NOMINAL_MM_PER_PX = 0.0039
+# How near the picture's edge the corner may come: each edge is to be seen
+# for 150 px at least, and the corner's side of the blade is not known here.
+ROOM_PX = 200
 
 MM_PER_PX_RANGE = (0.001, 0.020)
 MAX_SCALE_DIFFERENCE = 0.10          # between the two axes, as a fraction
@@ -63,66 +80,25 @@ class CalibrationRefused(RuntimeError):
     """Why a calibration is not used, as a sentence for the operator."""
 
 
-@dataclass(frozen=True)
-class Match:
-    """The template found: its top left corner and size, its score, and
-    `point`, the V's apex."""
-
-    x: int
-    y: int
-    width: int
-    height: int
-    score: float
-
-    @property
-    def point(self) -> tuple[float, float]:
-        return (self.x + self.width / 2 + APEX_FROM_CENTER[0],
-                self.y + self.height / 2 + APEX_FROM_CENTER[1])
-
-
-def load_template() -> np.ndarray:
-    template = cv2.imread(str(TEMPLATE_PATH), cv2.IMREAD_GRAYSCALE)
-    if template is None:
-        raise CalibrationRefused(f"The template {TEMPLATE_PATH} is missing.")
-    return template
-
-
-def find_blade(frame: np.ndarray, template: np.ndarray,
-               threshold: float = MATCH_THRESHOLD) -> Match | None:
-    """The best match in `frame`, or None under `threshold` or with a
-    frame smaller than the template."""
-    gray = frame if frame.ndim == 2 else cv2.cvtColor(frame,
-                                                      cv2.COLOR_BGR2GRAY)
-    height, width = template.shape[:2]
-    if gray.shape[0] < height or gray.shape[1] < width:
-        return None
-    result = cv2.matchTemplate(gray, template, cv2.TM_CCOEFF_NORMED)
-    _low, score, _low_at, (x, y) = cv2.minMaxLoc(result)
-    if not np.isfinite(score) or score < threshold:
-        return None
-    return Match(int(x), int(y), width, height, float(score))
-
-
 def offsets(spacing_mm: float = SPACING_MM) -> list[tuple[float, float]]:
     """The four points from the start, in the notebook's order."""
     s = float(spacing_mm)
     return [(s, s), (s, -s), (-s, -s), (-s, s)]
 
 
-def room_refusal(match: Match, frame_size, spacing_mm: float,
+def room_refusal(point, frame_size, spacing_mm: float,
                  mm_per_px: float = NOMINAL_MM_PER_PX) -> str:
-    """Why the template would leave the picture on the way round, or "".
-    Looked at before the robot moves. Whole, since `matchTemplate` finds
-    none of a template cut by the edge. Each axis either way: which way a
-    robot move goes on the picture is what is about to be measured."""
+    """Why the corner at `point` would leave the picture on the way round,
+    or "". Looked at before the robot moves. Each axis either way: which way
+    a robot move goes on the picture is what is about to be measured."""
     if not SPACING_RANGE_MM[0] <= spacing_mm <= SPACING_RANGE_MM[1]:
         return (f"The step has to be {SPACING_RANGE_MM[0]:g} to "
                 f"{SPACING_RANGE_MM[1]:g} mm.")
-    shift = spacing_mm / mm_per_px
+    reach = spacing_mm / mm_per_px + ROOM_PX
+    u, v = point
     width, height = frame_size
-    if (match.x - shift < 0 or match.y - shift < 0
-            or match.x + match.width + shift > width
-            or match.y + match.height + shift > height):
+    if (u - reach < 0 or v - reach < 0 or u + reach > width
+            or v + reach > height):
         return "Move the blade closer to the center of the picture."
     return ""
 
@@ -178,7 +154,7 @@ def fit(pairs) -> tuple[PixelToRobot, float]:
     solution, _res, rank, _sv = np.linalg.lstsq(design, robot, rcond=None)
     if rank < 3:
         raise CalibrationRefused(
-            "The blade did not move in the picture: the match is on "
+            "The blade did not move in the picture: the corner found is on "
             "something that stands still.")
     residual = float(np.linalg.norm(design @ solution - robot, axis=1).max())
     return PixelToRobot(tuple(map(tuple, solution.T.tolist()))), residual
@@ -192,15 +168,15 @@ def check(pixel_map: PixelToRobot) -> str:
     if not (low <= x_scale <= high and low <= y_scale <= high):
         return (f"The scale came out as {x_scale * 1000:.1f} and "
                 f"{y_scale * 1000:.1f} µm per pixel, outside "
-                f"{low * 1000:g} to {high * 1000:g}: the match is not on the "
-                f"blade.")
+                f"{low * 1000:g} to {high * 1000:g}: the corner found is not "
+                f"the blade's.")
     if abs(x_scale - y_scale) / max(x_scale, y_scale) > MAX_SCALE_DIFFERENCE:
         return (f"The two axes differ in scale, {x_scale * 1000:.2f} and "
-                f"{y_scale * 1000:.2f} µm per pixel: a point was matched "
+                f"{y_scale * 1000:.2f} µm per pixel: a point was found "
                 f"wrongly.")
     if pixel_map.skew_deg > MAX_SKEW_DEG:
         return (f"The axes are {pixel_map.skew_deg:.1f}° from perpendicular: "
-                f"a point was matched wrongly.")
+                f"a point was found wrongly.")
     return ""
 
 
