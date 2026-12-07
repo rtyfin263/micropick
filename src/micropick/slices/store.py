@@ -38,6 +38,27 @@ class SliceState(BaseModel):
     # The tool's Z when the map was made: it holds at that height (the lens
     # is not telecentric). None in a file from before.
     map_z_mm: float | None = None
+    # The blade's directions on the picture at that calibration, from the
+    # corner into the blade (`corner.Corner`): the L's own axes (`tool`).
+    blade_across_px: tuple[float, float] | None = None
+    blade_up_px: tuple[float, float] | None = None
+    blade_angle_deg: float | None = None            # between the two blades
+
+    # The tool (`tool`, SLICE_PLAN §9 step 3b). The axis: the nozzle's hole
+    # seen with no tool on, and the pose then; of one camera and mode.
+    axis_pixel: tuple[float, float] | None = None
+    axis_pose: tuple[float, float, float] | None = None
+    axis_device: str | None = None
+    axis_resolution: tuple[int, int] | None = None
+    axis_measured_at: datetime | None = None
+    # The needle's mouth in the L's axes, mm, and the map (mounting) it
+    # was measured against.
+    needle_in_l_mm: tuple[float, float] | None = None
+    needle_map_at: datetime | None = None
+    # The holder (the printed pentagon): its middle in the L's axes and its
+    # radius, mm, typed.
+    holder_in_l_mm: tuple[float, float] | None = None
+    holder_radius_mm: float | None = None
 
     sample: tuple[float, float, float] | None = None
     volume_ul: float = 100.0

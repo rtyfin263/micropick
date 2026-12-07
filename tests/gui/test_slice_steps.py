@@ -251,3 +251,50 @@ def test_a_stop_for_the_hand_is_said_in_a_box(app, connected):
     assert window._hand_notice is not None
     assert "middle of the picture" in window._hand_notice.text()
     window._hand_notice.close()
+
+
+def test_the_tool_card_measures_the_needle_and_keeps_the_holder(
+        app, connected, monkeypatch):
+    import numpy as np
+
+    from micropick.slices import rig as rig_module
+    from micropick.slices.mock import START
+
+    window = connected
+    if window.role != "microscope" or window.camera is None:
+        pytest.skip("the mock microscope is not shown")
+    monkeypatch.setattr(rig_module.Rig._corner_at, "__defaults__", (0.0,))
+    monkeypatch.setattr(rig_module, "FOCUS_SETTLE_S", 0.0)
+    monkeypatch.setattr(rig_module, "FRAMES_AFTER_SETTLING", 0)
+    assert window.axis_line.text() == "Axis: not measured."
+    assert window.needle_line.text() == "Needle: not measured."
+    assert not window.axis_button.isEnabled()      # no map yet
+    assert not window.needle_button.isEnabled()
+
+    window.rig.register_manual_tip(51.83)          # the tool on, told
+    window.rig.api._pos = np.array(START, dtype=float)
+    window._refresh()
+    window.calibrate_button.click()
+    _until_free(app, window)
+    window._refresh()
+    assert window.state.blade_across_px is not None
+    assert not window.axis_button.isEnabled()      # the tool is on
+    assert window.needle_button.isEnabled()
+    window.needle_button.click()
+    _until_free(app, window)
+    window._refresh()
+    assert window.state.needle_in_l_mm is not None
+    assert window.needle_line.text().startswith("Needle ")
+    assert window.needle_line.text().endswith("along and across the blade.")
+    assert "Blade at" in window.points_line.text()
+
+    along, across, radius = window.holder_fields
+    radius.setValue(0.0)
+    window.holder_save.click()                     # no radius: refused
+    assert window.state.holder_in_l_mm is None
+    along.setValue(2.0)
+    across.setValue(1.5)
+    radius.setValue(2.6)
+    window.holder_save.click()
+    assert window.state.holder_in_l_mm == pytest.approx((2.0, 1.5))
+    assert window.state.holder_radius_mm == pytest.approx(2.6)

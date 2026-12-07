@@ -931,7 +931,8 @@ with no plate, which through the dish's bottom is the membrane's (the membrane
 lies on the bottom; the liquid over it changes nothing). Find focus
 (`slices.focus`, `Rig.focus`, a run) finds it: the tool straight down from 0.5 mm
 over to 0.5 mm under where it stands (`Motion.to_height`), each frame's Laplacian
-variance about the corner, a parabola at the best, then there from above; back
+variance on the blade's two edges near the corner (`focus.blade_sharpness`: the
+needle's mouth beside it is sharp 1 mm lower and would pull it), a parabola at the best, then there from above; back
 where it started if stopped. An automatic measurement (Find focus, Calibrate,
 what measures the tool) starts only with what it measures in the middle half of
 the picture each way and moves the tool at most 3 mm across or down from where
@@ -945,6 +946,20 @@ limit is a constant, kept because the notebook's bad fits sent a click to X -706
 A click is the one move not at the travel height (`Motion.slide_to`): straight
 across at the tool's height, refused unless the tool is in the picture
 (`click_refusal`), so it never crosses the deck.
+
+The tool's points are offsets from the robot's axis on the deck (`slices.tool`,
+the Tip page's Tool card), since the robot moves its axis. The axis is measured
+once where the microscope stands, with no tool on (`Rig.measure_axis`: the
+nozzle's round hole, `axis_*`, of the map's device and resolution or not used);
+the corner is then c - b (c the axis pose less A times its pixel, b the map's
+offset). The needle's mouth is measured after each Calibrate (`Rig.measure_needle`:
+the tool down `NEEDLE_ABOVE_BLADE_MM` into the map's plane, focused, the tool
+back), against that map only (`needle_map_at`): a 21G mouth leaves a 0.4 mm cuboid
+0.06 mm. The needle and the typed holder (the printed pentagon, bigger than the
+picture, its middle and radius) are kept in the L's own axes (x along the across
+blade, y square to it toward the up blade), which a remount does not change; a
+needle moved over `NEEDLE_CHANGE_MM` and blades turned over 1° since the last
+Calibrate are said.
 
 Its window is a row of steps (SLICE_PLAN §9), Connect › Deck › Tip › Work
 (`slices.steps`, no Qt), a page of cards beside the picture for each, the

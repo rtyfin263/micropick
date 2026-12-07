@@ -81,6 +81,10 @@ class Corner:
     up: Line
     point: tuple[float, float]
     sharpness: tuple[float, float]   # across, up
+    # Unit vectors from the corner along each edge, into the blade: the
+    # tool's own axes on the picture (`tool`). None when not looked at.
+    across_out: tuple[float, float] | None = None
+    up_out: tuple[float, float] | None = None
 
     @property
     def angle_deg(self) -> float:
@@ -176,6 +180,18 @@ def _sharpness(gray: np.ndarray, line: Line, corner: np.ndarray) -> float:
     return best
 
 
+def _outward(edges: np.ndarray, line: Line, corner: np.ndarray
+             ) -> tuple[float, float]:
+    """The unit vector along `line` from `corner` toward the side its edge
+    pixels lie on: the blade's side."""
+    ys, xs = np.nonzero(edges)
+    near = np.abs(line.distance(xs, ys)) < _FIT_PX
+    along = ((xs[near] - corner[0]) * line.direction[0]
+             + (ys[near] - corner[1]) * line.direction[1])
+    sign = 1.0 if np.median(along) >= 0 else -1.0
+    return tuple(float(v) for v in line.direction * sign)
+
+
 def find_corner(frame: np.ndarray) -> Corner | None:
     """The L's corner in `frame` (BGR or gray), or None when there is no
     such L in it."""
@@ -196,7 +212,8 @@ def find_corner(frame: np.ndarray) -> Corner | None:
     if not (0 <= point[0] < width and 0 <= point[1] < height):
         return None
     sharpness = (_sharpness(gray, across, point), _sharpness(gray, up, point))
-    corner = Corner(across, up, (float(point[0]), float(point[1])), sharpness)
+    corner = Corner(across, up, (float(point[0]), float(point[1])), sharpness,
+                    _outward(edges, across, point), _outward(edges, up, point))
     if corner.angle_deg < MIN_ANGLE_DEG:
         return None
     if min(sharpness) < MIN_SHARPNESS:

@@ -61,7 +61,7 @@ from ..gui.workers import Worker
 from ..hardware import devices
 from ..viz import overlays
 from ..workflows.jog import Reached
-from . import address, calibration, cameras, manual_tip, steps
+from . import address, calibration, cameras, manual_tip, steps, tool
 from .corner import Corner, find_corner
 from .limits import NeedsHand
 from . import deck as slice_deck
@@ -92,6 +92,8 @@ MOUSE_HELP = ("Click   tool goes there", "Right-click   go to sample",
 DEVICE_USES = {"microscope": "The slice, under the microscope",
                "lower_camera": "The washing plate, over the lower camera"}
 HEIGHT_SPAN = (0.0, 150.0)
+# The holder's middle in the L's axes, as typed.
+HOLDER_SPAN = (-20.0, 20.0)
 # Aligning the blade by hand: how often the picture is looked at, the long
 # cross at the middle and the blade found, in colors of their own (BGR), and
 # how near the middle the corner counts as on it.
@@ -307,7 +309,8 @@ class SliceWindow(QMainWindow):
         self.side.setMinimumWidth(SIDE_WIDTH + 16)
         cards = {"connect": (self._robot_card, self._camera_card),
                  "deck": (self._deck_card, self._heights_card),
-                 "tip": (self._tip_card, self._calibration_card),
+                 "tip": (self._tip_card, self._calibration_card,
+                         self._tool_card),
                  "work": (self._liquid_card, self._well_card,
                           self._frames_card)}
         for step in STEPS:
@@ -596,6 +599,111 @@ class SliceWindow(QMainWindow):
         row.addWidget(self.sample_button)
         column.addLayout(row)
         return box
+
+    def _tool_card(self) -> QWidget:
+        """The tool's points from the robot's axis (`tool`): the axis once,
+        with no tool on; the needle after each calibration; the holder
+        typed."""
+        box = card(self)
+        column = box.layout()
+        column.addWidget(heading("Tool", 3, box))
+        self.axis_line = muted_label("", box)
+        self.axis_line.setWordWrap(True)
+        column.addWidget(self.axis_line)
+        self.axis_button = secondary_button("Measure the axis", box)
+        self.axis_button.setToolTip(
+            "With no tool on: the nozzle's end near the focus, in the middle "
+            "of the picture.")
+        self.axis_button.clicked.connect(
+            lambda: self._measure(self.rig.measure_axis, "measuring the axis"))
+        column.addWidget(self.axis_button)
+        self.needle_line = muted_label("", box)
+        self.needle_line.setWordWrap(True)
+        column.addWidget(self.needle_line)
+        self.needle_button = secondary_button("Measure the needle", box)
+        self.needle_button.setToolTip(
+            "The tool down 1 mm to the needle's focus and back: after each "
+            "calibration.")
+        self.needle_button.clicked.connect(
+            lambda: self._measure(self.rig.measure_needle,
+                                  "measuring the needle"))
+        column.addWidget(self.needle_button)
+        grid = QGridLayout()
+        grid.setColumnStretch(1, 1)
+        held = self.state.holder_in_l_mm or (0.0, 0.0)
+        self.holder_fields = (
+            number_field(box, held[0], HOLDER_SPAN, decimals=3, step=0.01),
+            number_field(box, held[1], HOLDER_SPAN, decimals=3, step=0.01),
+            number_field(box, self.state.holder_radius_mm or 0.0,
+                         (0.0, 10.0), decimals=3, step=0.01))
+        names = ("Holder along the blade, mm", "Holder across it, mm",
+                 "Holder radius, mm")
+        for row, (text, field) in enumerate(zip(names, self.holder_fields)):
+            grid.addWidget(QLabel(text, box), row, 0)
+            grid.addWidget(field, row, 2)
+            field.lineEdit().returnPressed.connect(self._save_holder)
+        column.addLayout(grid)
+        save = QHBoxLayout()
+        save.addStretch(1)
+        self.holder_save = secondary_button("Save", box)
+        self.holder_save.clicked.connect(self._save_holder)
+        save.addWidget(self.holder_save)
+        column.addLayout(save)
+        self.points_line = muted_label("", box)
+        self.points_line.setWordWrap(True)
+        column.addWidget(self.points_line)
+        return box
+
+    def _measure(self, measure, what: str) -> None:
+        if not self._microscope_shown():
+            self.refuse("Show the microscope first.")
+            return
+        self._target = None
+        self._run(measure, what, run=True, camera=self.camera,
+                  device=self.device)
+
+    def _save_holder(self) -> None:
+        along, across, radius = (field.value() for field in self.holder_fields)
+        for field in self.holder_fields:
+            field.clearFocus()
+        try:
+            self.rig.set_holder(along, across, radius)
+        except SliceRefused as exc:
+            self.refuse(str(exc))
+            return
+        self.tell("Holder saved.")
+        self._refresh()
+
+    def _tool_lines(self) -> tuple[str, str, str]:
+        """The axis, the needle and the points, as the card says them."""
+        state = self.state
+        found = tool.points(state)
+        if state.axis_pixel is None:
+            axis = "Axis: not measured."
+        elif found.corner is None and state.matrix is not None:
+            axis = "Axis: of another camera. Measure it again."
+        else:
+            when = state.axis_measured_at
+            axis = ("Axis measured " + (when.astimezone().strftime(
+                "%d %b %H:%M") if when else "?") + ".")
+        if state.needle_in_l_mm is None:
+            needle = "Needle: not measured."
+        elif state.needle_map_at != state.map_measured_at:
+            needle = "Needle: measure it again since the calibration."
+        else:
+            needle = ("Needle {:.3f}, {:.3f} mm from the corner, along and "
+                      "across the blade.".format(*state.needle_in_l_mm))
+        rows = []
+        for name, offset in (("Corner", found.corner),
+                             ("Needle", found.needle),
+                             ("Holder", found.holder)):
+            if offset is not None:
+                rows.append(f"{name} X {offset[0]:+.3f}  Y {offset[1]:+.3f}")
+        if rows:
+            rows.insert(0, "From the axis, mm:")
+        if found.blade_deg is not None:
+            rows.append(f"Blade at {found.blade_deg:.1f}° from X")
+        return axis, needle, "\n".join(rows)
 
     def _liquid_card(self) -> QWidget:
         box = card(self)
@@ -1419,6 +1527,11 @@ class SliceWindow(QMainWindow):
             chooser.setEnabled(switchable)
         self.calibrate_button.setEnabled(free and self._microscope_shown())
         self.focus_button.setEnabled(free and self._microscope_shown())
+        mapped = self._microscope_map() is not None
+        self.axis_button.setEnabled(free and self._microscope_shown() and mapped
+                                    and rig.tip.attached is False)
+        self.needle_button.setEnabled(free and self._microscope_shown()
+                                      and mapped and bool(rig.tip.attached))
         self.align_switch.setEnabled(self._microscope_shown())
 
         self.tip_line.setText(
@@ -1430,6 +1543,10 @@ class SliceWindow(QMainWindow):
             "Sample: not set." if sample is None else
             "Sample: X {:.2f}  Y {:.2f}  Z {:.2f}".format(*sample))
         self.map_line.setText(self._map_line())
+        axis, needle, points = self._tool_lines()
+        self.axis_line.setText(axis)
+        self.needle_line.setText(needle)
+        self.points_line.setText(points)
 
         self.gauge.set_volume(self.state.in_tip_ul)
         if self._pose is None:

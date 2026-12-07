@@ -17,12 +17,15 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-__all__ = ["BOX_HALF_PX", "RANGE_MM", "STEP_MM", "best_height", "heights",
-           "sharpness"]
+__all__ = ["BOX_HALF_PX", "EDGE_BAND_PX", "RANGE_MM", "STEP_MM",
+           "best_height", "blade_sharpness", "heights", "sharpness"]
 
 RANGE_MM = 0.5                       # either side of where the tool stands
 STEP_MM = 0.05
 BOX_HALF_PX = 200                    # the box scored, about the corner
+# The blade is scored on its edges only: the needle's mouth, 1 mm higher,
+# stands beside the corner and would pull the focus toward its own.
+EDGE_BAND_PX = 12
 
 
 def heights(z: float, range_mm: float = RANGE_MM,
@@ -39,12 +42,35 @@ def sharpness(frame: np.ndarray, around, half: int = BOX_HALF_PX) -> float:
     gray = frame if frame.ndim == 2 else cv2.cvtColor(frame,
                                                       cv2.COLOR_BGR2GRAY)
     height, width = gray.shape
-    u, v = int(round(around[0])), int(round(around[1]))
+    u, v = round(around[0]), round(around[1])
     box = gray[max(0, v - half):min(height, v + half),
                max(0, u - half):min(width, u + half)]
     if box.size == 0:
         return 0.0
     return float(cv2.Laplacian(box, cv2.CV_64F).var())
+
+
+def blade_sharpness(frame: np.ndarray, corner,
+                    half: int = BOX_HALF_PX) -> float:
+    """The variance of the Laplacian on the blade's two edges near
+    `corner` (a `corner.Corner`): pixels within `EDGE_BAND_PX` of either
+    edge's line, in the box of `half` about the corner."""
+    gray = frame if frame.ndim == 2 else cv2.cvtColor(frame,
+                                                      cv2.COLOR_BGR2GRAY)
+    height, width = gray.shape
+    u, v = round(corner.point[0]), round(corner.point[1])
+    x0, y0 = max(0, u - half), max(0, v - half)
+    box = gray[y0:min(height, v + half), x0:min(width, u + half)]
+    if box.size == 0:
+        return 0.0
+    laplacian = cv2.Laplacian(box, cv2.CV_64F)
+    ys, xs = np.mgrid[y0:y0 + box.shape[0], x0:x0 + box.shape[1]]
+    near = np.zeros(box.shape, bool)
+    for line in (corner.across, corner.up):
+        near |= np.abs(line.distance(xs, ys)) < EDGE_BAND_PX
+    if not near.any():
+        return 0.0
+    return float(laplacian[near].var())
 
 
 def best_height(zs, scores) -> tuple[float, bool]:

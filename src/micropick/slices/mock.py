@@ -16,13 +16,21 @@ import cv2
 import numpy as np
 
 from ..hardware.camera import BackgroundCamera
-from ..hardware.mock import (FakeVideoCapture, MarkerScene, MockRobot,
-                             open_scene_camera)
+from ..hardware.mock import FakeVideoCapture, MarkerScene, MockRobot, open_scene_camera
 from .calibration import PixelToRobot
 from .rig import RESOLUTION, Mirrored
 
-__all__ = ["DEVICE", "DEVICES", "TRUE_MAP", "l_corner", "mock_robot",
-           "open_mock_camera", "open_mock_microscope"]
+__all__ = [
+    "DEVICE",
+    "DEVICES",
+    "TRUE_MAP",
+    "l_corner",
+    "mock_robot",
+    "nozzle_frame",
+    "open_mock_camera",
+    "open_mock_microscope",
+    "tool_frame",
+]
 
 DEVICE = "Mock microscope"
 # role -> the mock device that is that camera at the start.
@@ -37,11 +45,24 @@ START = (294.0, 133.2, 99.5)
 FOCUS_Z = START[2]
 # Mild, as the bench photos: the blade is still found 0.5 mm off.
 BLUR_PX_PER_MM = 3.0
+SHARP_BLUR_PX = 0.5                  # the lens's own, at the focus
 TOP_MM = 160.0
+# The tool's points (`tool`), on the deck, mm: the corner from the axis and
+# the needle's mouth from the corner (as on the bench photos); the mouth
+# sharp 1 mm lower than the blade, the nozzle's end where the blade is.
+CORNER_FROM_AXIS = (1.2, -0.8)
+NEEDLE_FROM_CORNER = (-0.89, 0.72)
+MOUTH_PX = (240, 140)                  # the mouth's dark ellipse's axes
+MOUTH_TURN_DEG = 35.0
+NOZZLE_HOLE_PX = 262                   # 1 mm across
 
 
 def mock_robot() -> MockRobot:
-    return MockRobot(position=START, noise_mm=0.001, top_mm=TOP_MM)
+    """The mock robot, its tool on: `tool_on` False is the bare nozzle,
+    as the operator takes the tool off whatever the robot knows."""
+    robot = MockRobot(position=START, noise_mm=0.001, top_mm=TOP_MM)
+    robot.tool_on = True
+    return robot
 
 
 # The L as drawn: the across edge turned this far, the up edge this far
@@ -96,17 +117,72 @@ def _fill(frame, polygon, color) -> None:
 
 def _out_of_focus(frame: np.ndarray, off_mm: float) -> np.ndarray:
     """`frame` blurred as `off_mm` from the focus would blur it."""
-    sigma = BLUR_PX_PER_MM * off_mm
-    if sigma < 0.1:
+    return cv2.GaussianBlur(frame, (0, 0), _sigma(off_mm))
+
+
+def _sigma(off_mm: float) -> float:
+    """The blur, px: the lens's own at the focus, growing either side, so
+    the sharpest is a peak, not a flat top."""
+    return float(np.hypot(SHARP_BLUR_PX, BLUR_PX_PER_MM * off_mm))
+
+
+def _dark(frame: np.ndarray, center, half: int, draw,
+          off_mm: float) -> np.ndarray:
+    """`frame` with what `draw` puts on a mask about `center` (within
+    `half` of it) made black, blurred as `off_mm` from its focus. Only that
+    box is worked on, for speed."""
+    sigma = _sigma(off_mm)
+    reach = half + int(4 * sigma) + 2
+    height, width = frame.shape[:2]
+    x0, y0 = max(0, center[0] - reach), max(0, center[1] - reach)
+    x1, y1 = min(width, center[0] + reach), min(height, center[1] + reach)
+    if x0 >= x1 or y0 >= y1:
         return frame
-    return cv2.GaussianBlur(frame, (0, 0), sigma)
+    mask = np.zeros((y1 - y0, x1 - x0), np.float32)
+    draw(mask, (center[0] - x0, center[1] - y0))
+    if sigma >= 0.1:
+        mask = cv2.GaussianBlur(mask, (0, 0), sigma)
+    box = frame[y0:y1, x0:x1]
+    frame[y0:y1, x0:x1] = (box * (1.0 - mask[..., None])).astype(np.uint8)
+    return frame
+
+
+def tool_frame(frame_size, pose) -> np.ndarray:
+    """A mirrored frame of the tool at `pose` (x, y, z): the L and the
+    needle's mouth, each blurred as far as it is from its focus."""
+    x, y, z = pose
+    frame = l_corner(frame_size, TRUE_MAP.pixel(x, y))
+    frame = _out_of_focus(frame, abs(z - FOCUS_Z))
+    u, v = TRUE_MAP.pixel(x + NEEDLE_FROM_CORNER[0], y + NEEDLE_FROM_CORNER[1])
+    center = (round(u), round(v))
+    half = (MOUTH_PX[0] // 2, MOUTH_PX[1] // 2)
+    if frame is not None and not frame.flags.writeable:
+        frame = frame.copy()
+    return _dark(frame, center, half[0], lambda mask, at: cv2.ellipse(
+        mask, at, half, MOUTH_TURN_DEG, 0, 360, 1.0, -1, cv2.LINE_AA),
+        abs(z - (FOCUS_Z - 1.0)))
+
+
+def nozzle_frame(frame_size, pose) -> np.ndarray:
+    """A mirrored frame of the bare nozzle at `pose`: its round hole on
+    the light, sharp where the blade would be."""
+    x, y, z = pose
+    width, height = frame_size
+    frame = cv2.add(np.full((height, width, 3), 200, np.uint8),
+                    _grain((height, width, 3)))
+    u, v = TRUE_MAP.pixel(x - CORNER_FROM_AXIS[0], y - CORNER_FROM_AXIS[1])
+    center = (round(u), round(v))
+    return _dark(frame, center, NOZZLE_HOLE_PX // 2, lambda mask, at: cv2.circle(
+        mask, at, NOZZLE_HOLE_PX // 2, 1.0, -1, cv2.LINE_AA),
+        abs(z - FOCUS_Z))
 
 
 def _render(robot: MockRobot):
     def render(_index: int) -> np.ndarray:
         pose = robot.get_position(verbose=False)[0]
-        frame = l_corner(RESOLUTION, TRUE_MAP.pixel(pose["x"], pose["y"]))
-        frame = _out_of_focus(frame, abs(pose["z"] - FOCUS_Z))
+        at = (pose["x"], pose["y"], pose["z"])
+        frame = (tool_frame(RESOLUTION, at) if getattr(robot, "tool_on", True)
+                 else nozzle_frame(RESOLUTION, at))
         return np.ascontiguousarray(frame[:, ::-1])
 
     return render

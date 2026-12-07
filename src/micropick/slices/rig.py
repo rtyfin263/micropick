@@ -29,7 +29,7 @@ from ..hardware.robot_lease import RobotLease
 from ..workflows import manual as moves
 from ..workflows.jog import JogController, Reached
 from ..workflows.motion import Motion
-from . import calibration, deck, focus, limits, manual_tip
+from . import calibration, deck, focus, limits, manual_tip, tool
 from .calibration import CalibrationRefused, PixelToRobot
 from .store import SliceState, save_state
 
@@ -51,6 +51,8 @@ LENGTH_TOL_MM = 0.05
 SETTLE_S = 1.0
 # A focus step is a short move straight down: a shorter wait after it.
 FOCUS_SETTLE_S = 0.3
+# The blades' angle changed this much since the last calibration: said.
+BLADE_TURN_DEG = 1.0
 FRAMES_AFTER_SETTLING = 2
 
 
@@ -655,9 +657,25 @@ class Rig:
         if corner is None:
             raise CalibrationRefused("The blade is not in the picture.")
         self._in_the_middle(corner, camera)
-        zs = focus.heights(float(start[2]))
-        lowest = (*start[:2], zs[-1])
-        problem = limits.too_far(start, lowest)
+        done = False
+        try:
+            best, reached = self._sweep(
+                camera, lambda frame: focus.blade_sharpness(frame, corner),
+                float(start[2]), start, "blade", cancel)
+            done = True
+        finally:
+            if not done:
+                self._back_to(start)
+        return Reached(tuple(reached), f"Sharpest at Z {best:.2f}.")
+
+    def _sweep(self, camera, score, around_z: float, start, what: str,
+               cancel: threading.Event):
+        """Down through `focus.heights(around_z)`, each frame scored by
+        `score`, then to the sharpest from above. Returns it and the pose
+        reached. Refused past `limits` from `start` or with the sharpest at
+        an end; the caller takes the tool back."""
+        zs = focus.heights(around_z)
+        problem = limits.too_far(start, (*start[:2], zs[-1]))
         if problem:
             raise limits.NeedsHand(problem)
         problem = next(filter(None, (self.motion.refused((*start[:2], z))
@@ -665,33 +683,140 @@ class Rig:
         if problem:
             raise CalibrationRefused(problem)
         scores = []
+        for z in zs:
+            if cancel.is_set():
+                raise CalibrationRefused("Stopped. The tool is back.")
+            self.motion.to_height(z)
+            frame = self._frame_at(camera, FOCUS_SETTLE_S)
+            scores.append(score(frame))
+        best, inside = focus.best_height(zs, scores)
+        log.info("focus on the %s: %s", what, ", ".join(
+            f"{z:.2f} {s:.0f}" for z, s in zip(zs, scores)))
+        if not inside:
+            raise limits.NeedsHand(
+                f"The {what} is sharpest past the {focus.RANGE_MM:g} mm "
+                f"looked at, near Z {best:.2f}. The tool is back: bring it "
+                f"near the focus by hand, then try again.")
+        # From above, as the steps came.
+        self.motion.to_height(best + focus.STEP_MM)
+        return best, self.motion.to_height(best)
+
+    def _back_to(self, start) -> None:
+        try:
+            self.motion.to_height(float(start[2]))
+        except Exception as exc:                 # noqa: BLE001
+            log.warning("could not go back to the start: %s", exc)
+
+    # -- the tool (`tool`, SLICE_PLAN §9 step 3b) -----------------------------
+
+    def _current_map(self, device: str, size):
+        pixel_map = self.pixel_map(device, size)
+        if pixel_map is None:
+            raise CalibrationRefused("Calibrate first.")
+        return pixel_map
+
+    def measure_axis(self, camera, device: str, *,
+                     cancel: threading.Event) -> Reached:
+        """With no tool on, the nozzle's hole: found in the middle of the
+        picture, focused, its pixel and the pose kept. The lens's scale is
+        the map's, so a calibration comes first; the axis then holds for
+        every mounting, as long as the microscope stands where it does."""
+        if self.tip.attached is not False:
+            raise CalibrationRefused("Take the tool off first: the nozzle's "
+                                     "end is what is looked for.")
+        pixel_map = self._current_map(device, camera.resolution)
+        frame = self._frame_at(camera, 0.0)
+        hole = tool.find_nozzle(frame, pixel_map.mm_per_px)
+        if hole is None:
+            raise CalibrationRefused("The nozzle is not in the picture.")
+        problem = limits.off_middle(hole.center, camera.resolution, "nozzle")
+        if problem:
+            raise limits.NeedsHand(problem)
+        start = np.array(self.pose())
         done = False
         try:
-            for z in zs:
-                if cancel.is_set():
-                    raise CalibrationRefused("Stopped. The tool is back.")
-                self.motion.to_height(z)
-                frame = self._frame_at(camera, FOCUS_SETTLE_S)
-                scores.append(focus.sharpness(frame, corner.point))
-            best, inside = focus.best_height(zs, scores)
-            log.info("focus: %s", ", ".join(
-                f"{z:.2f} {s:.0f}" for z, s in zip(zs, scores)))
-            if not inside:
-                raise limits.NeedsHand(
-                    f"The blade is sharpest past the {focus.RANGE_MM:g} mm "
-                    f"looked at, near Z {best:.2f}. The tool is back: bring "
-                    f"it near the focus by hand, then Find focus again.")
-            # From above, as the steps came.
-            self.motion.to_height(best + focus.STEP_MM)
-            reached = self.motion.to_height(best)
+            _best, reached = self._sweep(
+                camera, lambda frame: focus.sharpness(frame, hole.center),
+                float(start[2]), start, "nozzle", cancel)
+            seen = tool.find_nozzle(self._frame_at(camera, FOCUS_SETTLE_S),
+                                    pixel_map.mm_per_px, near=hole.center)
+            if seen is None:
+                raise CalibrationRefused("The nozzle was lost once focused. "
+                                         "Nothing was saved.")
             done = True
         finally:
             if not done:
-                try:
-                    self.motion.to_height(float(start[2]))
-                except Exception as exc:                 # noqa: BLE001
-                    log.warning("could not go back to the start: %s", exc)
-        return Reached(tuple(reached), f"Sharpest at Z {best:.2f}.")
+                self._back_to(start)
+        state = self.state
+        state.axis_pixel = seen.center
+        state.axis_pose = tuple(float(v) for v in reached)
+        state.axis_device = device
+        state.axis_resolution = tuple(camera.resolution)
+        state.axis_measured_at = datetime.now(timezone.utc)
+        self._save()
+        log.info("axis: pixel (%.1f, %.1f) at (%.3f, %.3f, %.3f), hole "
+                 "%.2f mm", *seen.center, *reached, seen.diameter_mm)
+        return Reached(tuple(reached), "Axis measured and saved.")
+
+    def measure_needle(self, camera, device: str, *,
+                       cancel: threading.Event) -> Reached:
+        """The needle's mouth, lowered into the map's plane and focused
+        there, from the corner in the L's axes; back where it started. For
+        this mounting: done after each calibration."""
+        if not self.tip.attached:
+            raise CalibrationRefused("Put the tool on first.")
+        pixel_map = self._current_map(device, camera.resolution)
+        state = self.state
+        if state.blade_across_px is None:
+            raise CalibrationRefused("Calibrate first.")
+        frame = self._frame_at(camera, 0.0)
+        mouth = tool.find_mouth(frame, pixel_map.mm_per_px)
+        if mouth is None:
+            raise CalibrationRefused("The needle's mouth is not in the "
+                                     "picture.")
+        problem = limits.off_middle(mouth.center, camera.resolution, "needle")
+        if problem:
+            raise limits.NeedsHand(problem)
+        start = np.array(self.pose())
+        try:
+            _best, reached = self._sweep(
+                camera, lambda frame: focus.sharpness(frame, mouth.center),
+                float(start[2]) - tool.NEEDLE_ABOVE_BLADE_MM, start,
+                "needle", cancel)
+            seen = tool.find_mouth(self._frame_at(camera, FOCUS_SETTLE_S),
+                                   pixel_map.mm_per_px, near=mouth.center)
+            if seen is None:
+                raise CalibrationRefused("The needle's mouth was lost once "
+                                         "focused. Nothing was saved.")
+        finally:
+            self._back_to(start)
+        offset = pixel_map.robot(*seen.center) - np.asarray(reached[:2])
+        axes = tool.blade_axes(state.matrix, state.blade_across_px,
+                               state.blade_up_px)
+        in_l = tool.in_l(offset, axes)
+        said = "Needle measured and saved."
+        before = state.needle_in_l_mm
+        if before is not None:
+            moved = float(np.hypot(in_l[0] - before[0], in_l[1] - before[1]))
+            if moved > tool.NEEDLE_CHANGE_MM:
+                said = (f"Needle measured and saved. It moved {moved:.2f} mm "
+                        f"on the tool since last time.")
+        state.needle_in_l_mm = in_l
+        state.needle_map_at = state.map_measured_at
+        self._save()
+        log.info("needle: (%.3f, %.3f) mm in the L's axes, mouth %.2f mm",
+                 *in_l, seen.diameter_mm)
+        return Reached(tuple(self.pose()), said)
+
+    def set_holder(self, along_mm: float, across_mm: float,
+                   radius_mm: float) -> None:
+        """The holder's middle in the L's axes and its radius, as measured
+        with a measuring microscope."""
+        if radius_mm <= 0:
+            raise SliceRefused("The radius has to be more than 0.")
+        self.state.holder_in_l_mm = (float(along_mm), float(across_mm))
+        self.state.holder_radius_mm = float(radius_mm)
+        self._save()
 
     @staticmethod
     def _in_the_middle(corner, camera) -> None:
@@ -767,10 +892,22 @@ class Rig:
         state.map_resolution = tuple(camera.resolution)
         state.map_measured_at = datetime.now(timezone.utc)
         state.map_z_mm = float(start[2])
+        said = "Calibrated and saved."
+        if back.across_out is not None:
+            if (state.blade_angle_deg is not None and abs(
+                    back.angle_deg - state.blade_angle_deg) > BLADE_TURN_DEG):
+                said = (f"Calibrated and saved. The blades are "
+                        f"{back.angle_deg:.1f}° apart, "
+                        f"{state.blade_angle_deg:.1f}° last time: check the "
+                        f"tool.")
+            state.blade_across_px = back.across_out
+            state.blade_up_px = back.up_out
+            state.blade_angle_deg = back.angle_deg
         self._save()
         log.info("calibrated: %.2f µm per pixel, fit %.3f mm, back at the "
-                 "start %.3f mm", pixel_map.mm_per_px * 1000, residual, gap)
-        return Reached(pose, "Calibrated and saved.")
+                 "start %.3f mm, blades %.2f° apart", pixel_map.mm_per_px * 1000,
+                 residual, gap, back.angle_deg)
+        return Reached(pose, said)
 
     def _save(self) -> None:
         with self._lock:
