@@ -29,9 +29,10 @@ from ..hardware.robot_lease import RobotLease
 from ..workflows import manual as moves
 from ..workflows.jog import JogController, Reached
 from ..workflows.motion import Motion
-from . import calibration, deck, focus, limits, manual_tip, tool
+from . import (calibration, deck, focus, limits, manual_tip, plate, surface,
+               tool)
 from .calibration import CalibrationRefused, PixelToRobot
-from .store import SliceState, save_state
+from .store import Placement, SliceState, save_state
 
 __all__ = ["Mirrored", "Rig", "SliceRefused", "Tip", "RESOLUTION",
            "open_microscope"]
@@ -303,6 +304,8 @@ class Rig:
         held (a device standing there included), and load it into every new
         one. Moves nothing."""
         self._put(self.definition(load_name), slot)
+        if self.state.deck.get(str(slot)) != load_name:
+            self.state.placements.pop(str(slot), None)
         self.state.deck[str(slot)] = load_name
         self._take_device_from(slot)
         self._save()
@@ -350,12 +353,51 @@ class Rig:
         """The platforms' height and the devices' surfaces. Moves
         nothing."""
         state = self.state
-        state.microscope_surface_mm = float(microscope_mm)
-        state.lower_camera_surface_mm = float(lower_camera_mm)
+        for device, z in ((deck.MICROSCOPE, microscope_mm),
+                          (deck.LOWER_CAMERA, lower_camera_mm)):
+            if float(z) != surface.surface(state, device):
+                # Typed over a measurement: it is as typed now.
+                setattr(state, f"{device}_surface_mm", float(z))
+                setattr(state, f"{device}_surface_at", None)
         if float(platform_mm) != state.platform_height_mm:
             self.set_platforms(state.platform_slots, platform_mm)
         else:
             self._save()
+
+    # -- the surfaces (SLICE_PLAN §9, step 4) ---------------------------------
+
+    def to_surface(self, device: str, pixel_map=None, size=None) -> Reached:
+        """The tool over `device`'s surface (`surface.over`), at
+        `surface.ABOVE_MM` over the Z stored."""
+        if self.tip.attached is not True:
+            raise SliceRefused("Put the tool on first.")
+        if deck.slot_of(self.state, device) is None:
+            raise SliceRefused(f"Put the {deck.NAMES[device].lower()} on the "
+                               f"deck first.")
+        xy = surface.over(self.state, device, pixel_map, size)
+        z = surface.surface(self.state, device) + surface.ABOVE_MM
+        self._checked((*xy, z))
+        return Reached(tuple(self.motion.tip_to(xy, z)),
+                       f"Over the {deck.NAMES[device].lower()}.")
+
+    def step_z(self, sign: int, mm: float) -> Reached:
+        """The tool `mm` up (1) or down (-1), as a jog step: one Undo."""
+        result = self.jog.move("z", sign, distance=mm)
+        if not result.ok:
+            raise SliceRefused(result.reason)
+        return Reached(result.position or self.jog.position)
+
+    def save_surface(self, device: str) -> Reached:
+        """The tool's Z now as `device`'s surface, then the tool straight
+        up."""
+        if self.tip.attached is not True:
+            raise SliceRefused("Put the tool on first.")
+        z = float(self.pose()[2])
+        setattr(self.state, f"{device}_surface_mm", round(z, 2))
+        setattr(self.state, f"{device}_surface_at", datetime.now(timezone.utc))
+        self._save()
+        pose = tuple(self.motion.rise())
+        return Reached(pose, f"{deck.NAMES[device]} surface: Z {z:.2f} mm.")
 
     def deck_problems(self) -> list[str]:
         """`deck.problems` of the robot session; none while there is none."""
@@ -401,6 +443,7 @@ class Rig:
             self.api.move_labware(current.labware_id, "offDeck", verbose=False)
         self.labware = labware.loaded_labware(self.api)
         self.state.deck.pop(str(slot), None)
+        self.state.placements.pop(str(slot), None)
         self._take_device_from(slot)
         self._save()
 
@@ -611,6 +654,111 @@ class Rig:
     def to_well(self, labware_id: str, well: str, offset) -> Reached:
         self.motion.to_well(labware_id, well, "top", offset)
         return self._reached(f"Over {well}.")
+
+    # -- a plate as put down (`plate`) -----------------------------------------
+
+    def placement(self, slot: int, definition) -> Placement:
+        """The plate in `slot` as put down; a new one, starting at its
+        first well, for a plate not seen there."""
+        held = self.state.placements.get(str(slot))
+        if held is None or held.load_name != definition.load_name:
+            held = Placement(load_name=definition.load_name,
+                             next_well=definition.wells[0])
+            self.state.placements[str(slot)] = held
+        return held
+
+    def plate_fit(self, slot: int, definition) -> plate.Fit | None:
+        held = self.state.placements.get(str(slot))
+        if (held is None or held.load_name != definition.load_name
+                or held.turn_deg is None):
+            return None
+        return plate.Fit(held.turn_deg, held.shift, held.rim_z,
+                         held.spacing_error_mm)
+
+    def to_corner(self, labware_id: str, definition, which: int,
+                  offset) -> Reached:
+        """The tool over the plate's first (0) or last (1) well as the
+        drawing has it, `plate.APPROACH_MM` over its top, the well offset's
+        x and y added: near enough to center by hand."""
+        well = plate.corners(definition)[which]
+        self.motion.to_well(labware_id, well, "top",
+                            (float(offset[0]), float(offset[1]),
+                             plate.APPROACH_MM))
+        return self._reached(f"Over {well}. Center the holder over it.")
+
+    def mark_corner(self, slot: int, definition, which: int) -> Reached:
+        """The pose now as the holder centered over the first (0) or last
+        (1) well; with both, the plate's shift and turn. Two that do not
+        agree with the drawing are refused, the second forgotten."""
+        pose = self.pose()
+        held = self.placement(slot, definition)
+        well = plate.corners(definition)[which]
+        if which == 0:
+            held.first_pose = tuple(float(v) for v in pose)
+        else:
+            held.last_pose = tuple(float(v) for v in pose)
+        held.turn_deg = held.shift = held.rim_z = None
+        held.spacing_error_mm = held.measured_at = None
+        said = f"{well} centered."
+        if held.first_pose is not None and held.last_pose is not None:
+            first, last = plate.corners(definition)
+            try:
+                found = plate.fit(plate.nominal(definition, slot, first),
+                                  held.first_pose,
+                                  plate.nominal(definition, slot, last),
+                                  held.last_pose)
+            except ValueError as exc:
+                if which == 0:
+                    held.first_pose = None
+                else:
+                    held.last_pose = None
+                self._save()
+                raise SliceRefused(str(exc)) from exc
+            held.turn_deg = found.turn_deg
+            held.shift = tuple(float(v) for v in found.shift)
+            held.rim_z = found.rim_z
+            held.spacing_error_mm = found.spacing_error_mm
+            held.measured_at = datetime.now(timezone.utc)
+            said = f"Plate aligned: turned {found.turn_deg:+.2f}°."
+        self._save()
+        return Reached(tuple(pose), said)
+
+    def to_aligned_well(self, slot: int, definition, well: str,
+                        above_rim_mm: float) -> Reached:
+        """The holder over `well`'s middle, as the plate lies, at
+        `above_rim_mm` over the height its corners were centered at."""
+        found = self.plate_fit(slot, definition)
+        if found is None:
+            raise SliceRefused("Align the plate first.")
+        held = self.placement(slot, definition)
+        if held.full:
+            raise SliceRefused("The plate is full. Replace it.")
+        xy = plate.target(found, plate.nominal(definition, slot, well))
+        z = found.rim_z + float(above_rim_mm)
+        self._checked((*xy, z))
+        return Reached(tuple(self.motion.tip_to(tuple(xy), z)),
+                       f"Over {well}.")
+
+    def replace_plate(self, slot: int, definition, next_well: str) -> None:
+        """The plate in `slot` put down again: its alignment forgotten, the
+        filling to go on from `next_well`. Moves nothing."""
+        if next_well not in definition.wells:
+            raise SliceRefused(f"{next_well} is not a well of this plate.")
+        self.state.placements[str(slot)] = Placement(
+            load_name=definition.load_name, next_well=next_well)
+        self._save()
+
+    def well_filled(self, slot: int, definition, well: str) -> str:
+        """`well` filled: the next one is the well after it. Returns what
+        is said, the plate full after its last well."""
+        held = self.placement(slot, definition)
+        if held.next_well != well:
+            return ""
+        held.next_well = plate.following(definition, well)
+        held.full = held.next_well is None
+        self._save()
+        return ("The plate is full. Replace it." if held.full
+                else f"Next well: {held.next_well}.")
 
     # -- the microscope ------------------------------------------------------
 
@@ -900,6 +1048,10 @@ class Rig:
                         f"{back.angle_deg:.1f}° apart, "
                         f"{state.blade_angle_deg:.1f}° last time: check the "
                         f"tool.")
+            off_square = abs(back.angle_deg - 90.0)
+            if off_square > state.blade_square_tol_deg:
+                said += (f" The blades are {off_square:.1f}° from square: "
+                         f"check the holder.")
             state.blade_across_px = back.across_out
             state.blade_up_px = back.up_out
             state.blade_angle_deg = back.angle_deg

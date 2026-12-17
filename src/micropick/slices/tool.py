@@ -24,7 +24,9 @@ from the axis on the deck, in mm, found under the microscope:
   the corner, then square to it toward the up blade) and its radius.
 
 A point in the L's own axes comes out the same at each mounting, which a
-change is told by (`NEEDLE_CHANGE_MM`). Each found point is in the middle of
+change is told by (`NEEDLE_CHANGE_MM`). Going into a well, the holder's
+offset is what the robot's well offset takes (`well_offset`). Its fit in a well
+is not checked: each holder is made smaller than the wells' opening. Each found point is in the middle of
 the picture before it is used, as `limits` says. No Qt and no robot here.
 """
 
@@ -39,7 +41,7 @@ import numpy as np
 __all__ = ["MOUTH_MM", "NEEDLE_ABOVE_BLADE_MM", "NEEDLE_CHANGE_MM",
            "NOZZLE_HOLE_MM", "Round", "ToolPoints", "blade_axes",
            "corner_from_axis", "find_mouth", "find_nozzle", "find_round",
-           "from_l", "in_l", "points"]
+           "from_l", "in_l", "points", "well_offset"]
 
 # The needle's mouth is this far over the blade's foot (the bench).
 NEEDLE_ABOVE_BLADE_MM = 1.0
@@ -190,3 +192,10 @@ def points(state) -> ToolPoints:
         if state.holder_in_l_mm is not None:
             holder = corner + from_l(state.holder_in_l_mm, axes)
     return ToolPoints(corner, needle, holder, blade_deg)
+
+
+def well_offset(holder) -> tuple[float, float]:
+    """The x and y of the robot's well offset that put the holder's middle,
+    `holder` mm from the axis, over a well's: the axis goes the other way."""
+    return -float(holder[0]), -float(holder[1])
+

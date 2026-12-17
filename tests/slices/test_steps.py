@@ -15,7 +15,7 @@ from micropick.slices.store import SliceState
 def test_not_connected_opens_on_connect_and_the_rest_need_it():
     facts = Facts()
     assert first_open(facts) == "connect"
-    for step in ("deck", "tip", "work"):
+    for step in ("deck", "tip", "heights", "work"):
         need = state(step, facts)
         assert need.need == "Connect the robot first."
         assert need.need_step == "connect"
@@ -54,6 +54,79 @@ def test_work_is_never_done_so_everything_done_opens_on_it():
                   microscope_placed=True)
     assert not state("work", facts).done
     assert first_open(facts) == STEPS[-1] == "work"
+
+
+def test_heights_want_the_tool_and_are_skipped_on_opening():
+    facts = Facts(connected=True, tip_on=False, calibrated=True,
+                  microscope_placed=True)
+    heights = state("heights", facts)
+    assert heights.need == "Put the tool on first."
+    assert heights.need_step == "tip"
+    on = Facts(connected=True, tip_on=True, calibrated=True,
+               microscope_placed=True)
+    assert not state("heights", on).done
+    assert first_open(on) == "work"            # optional: never opened on
+    measured = Facts(connected=True, tip_on=True, surfaces_measured=True)
+    assert state("heights", measured).done
+
+
+def test_every_placed_surface_measured():
+    from datetime import datetime, timezone
+
+    from micropick.slices import surface
+
+    state_ = SliceState(deck={})
+    assert not surface.all_measured(state_)          # nothing placed
+    state_.microscope_slot, state_.lower_camera_slot = 8, 2
+    state_.microscope_surface_at = datetime.now(timezone.utc)
+    assert not surface.all_measured(state_)
+    state_.lower_camera_surface_at = datetime.now(timezone.utc)
+    assert surface.all_measured(state_)
+    assert surface.big_change(state_, "microscope", 64.2 + 3.5)
+    assert not surface.big_change(state_, "microscope", 64.2 + 2.5)
+
+
+def test_over_the_microscope_is_the_pictures_middle():
+    from micropick.core.deck import slot_center
+    from micropick.slices import surface
+    from micropick.slices.calibration import PixelToRobot
+
+    state_ = SliceState(deck={}, microscope_slot=8, lower_camera_slot=2)
+    pixel_map = PixelToRobot(((0.004, 0.0, 290.0), (0.0, -0.004, 140.0)))
+    assert surface.over(state_, "microscope", pixel_map, (1600, 1200)) == (
+        pytest.approx(293.2), pytest.approx(137.6))
+    assert surface.over(state_, "microscope") == slot_center(8)
+    assert surface.over(state_, "lower_camera", pixel_map,
+                        (1600, 1200)) == slot_center(2)
+
+
+def test_a_surface_touched_is_saved_and_a_typed_one_forgets_it(
+        tmp_path, monkeypatch):
+    monkeypatch.setenv("MICROPICK_ROOT", str(tmp_path))
+    rig = Rig(SliceState(deck={}), api=mock_robot(), mock=True)
+    rig.new_session()
+    with pytest.raises(SliceRefused, match="Put the tool on"):
+        rig.to_surface("microscope")
+    rig.register_manual_tip(51.83)
+    with pytest.raises(SliceRefused, match="microscope on the deck"):
+        rig.to_surface("microscope")
+    rig.place_device("microscope", 8)
+    reached = rig.to_surface("microscope")
+    assert reached.pose[2] == pytest.approx(64.2 + 10.0, abs=0.01)
+    for _ in range(9):
+        rig.step_z(-1, 1.0)
+    rig.step_z(1, 1.0)
+    rig.step_z(-1, 0.5)
+    z = rig.pose()[2]
+    said = rig.save_surface("microscope").said
+    assert said == f"Microscope surface: Z {z:.2f} mm."
+    assert rig.state.microscope_surface_mm == pytest.approx(z, abs=0.01)
+    assert rig.state.microscope_surface_at is not None
+    assert rig.pose()[2] > z                          # raised after
+    rig.set_heights(64.2, rig.state.microscope_surface_mm, 64.2)
+    assert rig.state.microscope_surface_at is not None    # unchanged: kept
+    rig.set_heights(64.2, 70.0, 64.2)
+    assert rig.state.microscope_surface_at is None        # typed over
 
 
 @pytest.mark.parametrize("typed, wanted", [

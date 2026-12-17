@@ -19,6 +19,7 @@ there takes the program down (`gui.workers.base`).
 from __future__ import annotations
 
 import logging
+import math
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime
@@ -30,7 +31,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup,
                                QDialog, QDialogButtonBox, QFileDialog,
-                               QGridLayout, QHBoxLayout,
+                               QGridLayout, QHBoxLayout, QInputDialog,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QMainWindow, QMessageBox, QStackedWidget,
                                QVBoxLayout, QWidget)
@@ -39,7 +40,8 @@ from .. import paths
 from ..config.labware import LabwareError
 from ..gui import keys as key_actions
 from ..gui.labware_kinds import catalogue, facts, kind
-from ..gui.theme import SPACING
+from ..gui.theme import COLORS, SPACING
+from ..gui.theme.icons import icon
 from ..gui.theme.factory import (card, danger_button, heading, labeled,
                                  muted_label, number_field, primary_button,
                                  reserve, scroll_column, secondary_button,
@@ -61,7 +63,8 @@ from ..gui.workers import Worker
 from ..hardware import devices
 from ..viz import overlays
 from ..workflows.jog import Reached
-from . import address, calibration, cameras, manual_tip, steps, tool
+from . import (address, calibration, cameras, manual_tip, plate, steps,
+               surface, tool)
 from .corner import Corner, find_corner
 from .limits import NeedsHand
 from . import deck as slice_deck
@@ -69,7 +72,7 @@ from .cameras import NAMES, ROLES
 from .mock import DEVICES as MOCK_DEVICES
 from .mock import open_mock_camera
 from .rig import RESOLUTION, Rig, SliceRefused
-from .steps import STEPS, TITLES, Facts
+from .steps import OPTIONAL, STEPS, TITLES, Facts
 
 __all__ = ["SliceWindow"]
 
@@ -98,6 +101,8 @@ HOLDER_SPAN = (-20.0, 20.0)
 # cross at the middle and the blade found, in colors of their own (BGR), and
 # how near the middle the corner counts as on it.
 ALIGN_MS = 250
+# A Dispense this near where Go to the well left the tool fills that well.
+AT_WELL_MM = 0.5
 # Left on, it turns itself off after this: it looks at every frame.
 ALIGN_LIMIT_MS = 5 * 60 * 1000
 ALIGN_OFF_WORDS = ("Align the blade was on for 5 minutes and is now off. "
@@ -262,6 +267,13 @@ class SliceWindow(QMainWindow):
         self._robot_word = "Connecting to the robot…"
         self._pose: tuple | None = None
         self._target: tuple | None = None
+        # The surface measured on Heights, and the stage lowering the tool
+        # (`surface.STAGES`), None until it is over the surface.
+        self._surface_device = slice_deck.MICROSCOPE
+        self._stage: int | None = None
+        # The well Go to the well reached: (slot, well, x, y), so that a
+        # Dispense there fills it.
+        self._at_well: tuple | None = None
 
         self.view = CameraView()
         self.view.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
@@ -311,6 +323,7 @@ class SliceWindow(QMainWindow):
                  "deck": (self._deck_card, self._heights_card),
                  "tip": (self._tip_card, self._calibration_card,
                          self._tool_card),
+                 "heights": (self._surface_card,),
                  "work": (self._liquid_card, self._well_card,
                           self._frames_card)}
         for step in STEPS:
@@ -396,7 +409,8 @@ class SliceWindow(QMainWindow):
                      tip_on=rig.tip.attached if rig.ready else None,
                      calibrated=self._microscope_map() is not None,
                      microscope_placed=self.state.microscope_slot is not None,
-                     deck_problem=problems[0] if problems else "")
+                     deck_problem=problems[0] if problems else "",
+                     surfaces_measured=surface.all_measured(self.state))
 
     def _show_step(self, step: str) -> None:
         self._step_chosen = True
@@ -435,14 +449,16 @@ class SliceWindow(QMainWindow):
         current = states[self.step]
         last = self.step == STEPS[-1]
         # Laid out again only when it changed: this runs at each pose read.
-        navigation = (self.step != STEPS[0], not last, current.done)
+        navigation = (self.step != STEPS[0], not last,
+                      current.done or self.step in OPTIONAL)
         if navigation != self._navigation:
             self._navigation = navigation
             self.footer.set_navigation(back=navigation[0], next=navigation[1],
                                        next_enabled=navigation[2])
         self.footer.set_reason(
             "" if current.done or last
-            else current.need or current.todo)
+            else current.need or ("" if self.step in OPTIONAL
+                                  else current.todo))
 
     # -- the cards -----------------------------------------------------------
 
@@ -530,6 +546,163 @@ class SliceWindow(QMainWindow):
         save.addWidget(self.heights_save)
         body.addLayout(save)
         return box
+
+    def _surface_card(self) -> QWidget:
+        """A device's surface touched with the tool (`surface`): Move the
+        tool over it, then lowered stage by stage, each touch raising it by
+        that stage's step, and the last touch saved."""
+        box = card(self)
+        column = box.layout()
+        column.addWidget(heading("Surface", 3, box))
+        row = QHBoxLayout()
+        group = QButtonGroup(box)
+        group.setExclusive(True)
+        self.surface_buttons = {}
+        for device in slice_deck.DEVICES:
+            button = secondary_button(slice_deck.NAMES[device], box)
+            button.setCheckable(True)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.clicked.connect(
+                lambda _on, d=device: self._choose_surface(d))
+            group.addButton(button)
+            row.addWidget(button)
+            self.surface_buttons[device] = button
+        row.addStretch(1)
+        column.addLayout(row)
+        self.surface_line = muted_label("", box)
+        column.addWidget(self.surface_line)
+        self.surface_move = primary_button("Move the tool over it", box)
+        self.surface_move.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.surface_move.clicked.connect(self._to_surface)
+        column.addWidget(self.surface_move)
+        self.stage_line = QLabel("", box)
+        self.stage_line.setWordWrap(True)
+        column.addWidget(self.stage_line)
+        steps_row = QHBoxLayout()
+        self.surface_up = secondary_button("Up", box)
+        self.surface_down = secondary_button("Down", box)
+        for button, name, sign in ((self.surface_up, "chevron-up", 1),
+                                   (self.surface_down, "chevron-down", -1)):
+            button.setIcon(icon(name, COLORS["text"], 20, stroke=2.2))
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.clicked.connect(lambda _on, s=sign: self._surface_step(s))
+            steps_row.addWidget(button)
+        steps_row.addStretch(1)
+        self.touch_button = primary_button("It touches", box)
+        self.touch_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.touch_button.clicked.connect(self._touches)
+        steps_row.addWidget(self.touch_button)
+        column.addLayout(steps_row)
+        return box
+
+    def _choose_surface(self, device: str) -> None:
+        if device != self._surface_device:
+            self._surface_device = device
+            self._stage = None
+        self._refresh()
+
+    def _placed_surfaces(self) -> list[str]:
+        return [device for device in slice_deck.DEVICES
+                if slice_deck.slot_of(self.state, device) is not None]
+
+    def _to_surface(self) -> None:
+        device = self._surface_device
+        pixel_map = (self._microscope_map()
+                     if device == slice_deck.MICROSCOPE else None)
+        size = self._size() if pixel_map is not None else None
+        self._stage = None
+        self._run(lambda: self.rig.to_surface(device, pixel_map, size),
+                  "moving over the surface", then=self._over_surface)
+
+    def _over_surface(self, _result) -> None:
+        self._stage = 0
+
+    def _surface_step(self, sign: int) -> None:
+        if self._stage is None:
+            return
+        mm = surface.STAGES[self._stage][1]
+        self._run(lambda: self.rig.step_z(sign, mm), "lowering to the surface")
+
+    def _touches(self) -> None:
+        """Up by this stage's step and on to the next; Save surface at the
+        last."""
+        if self._stage is None:
+            return
+        if self._stage < len(surface.STAGES) - 1:
+            mm = surface.STAGES[self._stage][1]
+            self._run(lambda: self.rig.step_z(1, mm), "lowering to the surface",
+                      then=self._next_stage)
+            return
+        self._save_surface()
+
+    def _next_stage(self, _result) -> None:
+        if self._stage is not None:
+            self._stage = min(self._stage + 1, len(surface.STAGES) - 1)
+
+    def _save_surface(self) -> None:
+        device = self._surface_device
+        name = slice_deck.NAMES[device]
+        if self._pose is not None and surface.big_change(
+                self.state, device, self._pose[2]):
+            old = surface.surface(self.state, device)
+            answer = QMessageBox.question(
+                self, "Save this surface?",
+                f"Z {self._pose[2]:.2f} is {abs(self._pose[2] - old):.1f} mm "
+                f"from Z {old:.2f}, the {name.lower()} surface stored.")
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        self._run(lambda: self.rig.save_surface(device), "saving the surface",
+                  then=self._surface_saved)
+
+    def _surface_saved(self, _result) -> None:
+        self._stage = None
+        device = self._surface_device
+        field = self.surface_fields[device]
+        field.setValue(surface.surface(self.state, device))
+        # The next device to measure, if one is left.
+        left = [d for d in self._placed_surfaces()
+                if surface.measured_at(self.state, d) is None]
+        if left:
+            self._surface_device = left[0]
+
+    def _surface_words(self) -> tuple[str, str]:
+        """The chosen surface's line and the stage's."""
+        device = self._surface_device
+        slot = slice_deck.slot_of(self.state, device)
+        name = slice_deck.NAMES[device]
+        if slot is None:
+            return f"The {name.lower()} is on no slot.", ""
+        z = surface.surface(self.state, device)
+        when = surface.measured_at(self.state, device)
+        line = (f"Slot {slot} · Z {z:.2f} · " +
+                (f"measured {surface.ago(when)}" if when else "typed"))
+        if self._stage is None:
+            return line, "Move the tool over it first."
+        title, mm = surface.STAGES[self._stage]
+        last = self._stage == len(surface.STAGES) - 1
+        return line, (f"{self._stage + 1}. {title}: {mm:g} mm steps. Lower "
+                      f"until the tool touches." +
+                      (" Then save." if last else ""))
+
+    def _show_surface(self, free: bool, tip_on: bool) -> None:
+        placed = self._placed_surfaces()
+        if not tip_on:
+            self._stage = None
+        if placed and self._surface_device not in placed:
+            self._surface_device, self._stage = placed[0], None
+        for device, button in self.surface_buttons.items():
+            button.setChecked(device == self._surface_device)
+            button.setEnabled(device in placed and not self.rig.lease.busy)
+        line, stage = self._surface_words()
+        self.surface_line.setText(line)
+        self.stage_line.setText(stage)
+        here = self._surface_device in placed
+        self.surface_move.setEnabled(free and tip_on and here)
+        lowering = free and tip_on and here and self._stage is not None
+        for button in (self.surface_up, self.surface_down, self.touch_button):
+            button.setEnabled(lowering)
+        last = self._stage == len(surface.STAGES) - 1
+        self.touch_button.setText("Save surface" if last else "It touches")
 
     def _tip_card(self) -> QWidget:
         """The tip is put on by hand and then told to the robot
@@ -742,18 +915,61 @@ class SliceWindow(QMainWindow):
         column = box.layout()
         column.addWidget(heading("Well", 3, box))
         self.wells = WellPicker("accent", 380, box)
+        self.wells.changed.connect(self._show_alignment)
         column.addWidget(self.wells)
+        # The plate as put down (`plate`): its two corner wells centered.
+        self.align_line = muted_label("", box)
+        self.align_line.setWordWrap(True)
+        column.addWidget(self.align_line)
+        corners = QGridLayout()
+        self.corner_go, self.corner_mark = [], []
+        for which in (0, 1):
+            go = secondary_button("", box)
+            go.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            go.clicked.connect(lambda _on, w=which: self._to_corner(w))
+            mark = secondary_button("", box)
+            mark.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            mark.clicked.connect(lambda _on, w=which: self._mark_corner(w))
+            corners.addWidget(go, which, 0)
+            corners.addWidget(mark, which, 1)
+            self.corner_go.append(go)
+            self.corner_mark.append(mark)
+        column.addLayout(corners)
         offsets = QHBoxLayout()
         self.offsets = [number_field(box, value, (-50.0, 100.0), step=0.1)
                         for value in self.state.well_offset]
-        for name, field in zip("XYZ", self.offsets):
+        for name, field in zip(("X", "Y", "Z over the rim"), self.offsets):
             offsets.addWidget(labeled(f"{name}, mm", field))
+        self.offsets[0].setToolTip("Added to the drawing's corner well, to "
+                                   "find it.")
+        self.offsets[1].setToolTip("Added to the drawing's corner well, to "
+                                   "find it.")
+        self.offsets[2].setToolTip("Go to the well's height over the rim, "
+                                   "as the corners were centered.")
         offsets.addStretch(1)
         column.addLayout(offsets)
+        holder = QHBoxLayout()
+        self.holder_line = muted_label("", box)
+        self.holder_line.setWordWrap(True)
+        holder.addWidget(self.holder_line, 1)
+        self.use_holder = secondary_button("Use the holder", box)
+        self.use_holder.setToolTip("X and Y that put the holder's middle over "
+                                   "the well.")
+        self.use_holder.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.use_holder.clicked.connect(self._use_holder)
+        holder.addWidget(self.use_holder)
+        column.addLayout(holder)
+        row = QHBoxLayout()
+        self.replaced_button = secondary_button("Plate replaced…", box)
+        self.replaced_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.replaced_button.clicked.connect(self._plate_replaced)
+        row.addWidget(self.replaced_button)
+        row.addStretch(1)
         self.well_button = secondary_button("Go to the well (G)", box)
         self.well_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.well_button.clicked.connect(self._go_to_well)
-        column.addWidget(self.well_button)
+        row.addWidget(self.well_button)
+        column.addLayout(row)
         return box
 
     def _frames_card(self) -> QWidget:
@@ -1024,7 +1240,7 @@ class SliceWindow(QMainWindow):
         self._keep_fields()
         self._run(lambda: self.rig.dispense(self.state.volume_ul,
                                             self.state.flow_rate),
-                  "dispensing")
+                  "dispensing", then=self._dispensed)
 
     def _blow_out(self) -> None:
         self._run(self.rig.blow_out, "blowing out")
@@ -1041,10 +1257,144 @@ class SliceWindow(QMainWindow):
         if chosen is None or not chosen[3]:
             self.refuse("Choose a well.")
             return
-        _slot, labware_id, _definition, well = chosen
-        offset = self.state.well_offset
-        self._run(lambda: self.rig.to_well(labware_id, well, offset),
-                  "going to the well")
+        slot, _labware_id, definition, well = chosen
+        above = self.state.well_offset[2]
+        self._at_well = None
+        self._run(lambda: self.rig.to_aligned_well(int(slot), definition,
+                                                   well, above),
+                  "going to the well",
+                  then=lambda r: self._reached_well(slot, well, r))
+
+    def _reached_well(self, slot, well: str, result) -> None:
+        self._at_well = (str(slot), well, *result.pose[:2])
+
+    def _chosen_plate(self):
+        """(slot, labware id, definition), or None and said."""
+        chosen = self.wells.chosen()
+        if chosen is None:
+            self.refuse("Put a plate on the deck first.")
+            return None
+        return chosen[:3]
+
+    def _to_corner(self, which: int) -> None:
+        chosen = self._chosen_plate()
+        if chosen is None:
+            return
+        self._keep_fields()
+        _slot, labware_id, definition = chosen
+        offset = self.state.well_offset[:2]
+        self._run(lambda: self.rig.to_corner(labware_id, definition, which,
+                                             offset),
+                  "going to the corner well")
+
+    def _mark_corner(self, which: int) -> None:
+        chosen = self._chosen_plate()
+        if chosen is None:
+            return
+        slot, _labware_id, definition = chosen
+        self._run(lambda: self.rig.mark_corner(int(slot), definition, which),
+                  "aligning the plate")
+
+    def _plate_replaced(self) -> None:
+        """The plate put down again: asked which well to go on from, the
+        next one by default, A1 after a full plate."""
+        chosen = self._chosen_plate()
+        if chosen is None:
+            return
+        slot, _labware_id, definition = chosen
+        held = self.rig.placement(int(slot), definition)
+        wells = list(definition.wells)
+        start = (wells[0] if held.full or held.next_well not in wells
+                 else held.next_well)
+        well, ok = QInputDialog.getItem(
+            self, "Plate replaced", "Fill from:", wells, wells.index(start),
+            False)
+        if not ok:
+            return
+        try:
+            self.rig.replace_plate(int(slot), definition, well)
+        except SliceRefused as exc:
+            self.refuse(str(exc))
+            return
+        self._at_well = None
+        self.wells.choose(slot, well)
+        self.tell(f"Center {' and '.join(plate.corners(definition))} again. "
+                  f"Filling goes on from {well}.")
+        self._refresh()
+
+    def _dispensed(self, _result) -> None:
+        """A Dispense where Go to the well left the tool fills that well:
+        the next is chosen."""
+        at, self._at_well = self._at_well, None
+        if at is None or self._pose is None:
+            return
+        slot, well, x, y = at
+        if math.hypot(self._pose[0] - x, self._pose[1] - y) > AT_WELL_MM:
+            return
+        held = next((definition for at_slot, _entry, definition
+                     in self.rig.plates() if str(at_slot) == slot), None)
+        if held is None:
+            return
+        said = self.rig.well_filled(int(slot), held, well)
+        if said:
+            self.tell(said)
+            following = self.rig.placement(int(slot), held).next_well
+            if following is not None:
+                self.wells.choose(slot, following)
+
+    def _show_alignment(self) -> None:
+        rig = self.rig
+        free = rig.ready and not rig.lease.busy
+        tip_on = rig.tip.attached is True
+        chosen = self.wells.chosen()
+        definition = chosen[2] if chosen is not None else None
+        names = (plate.corners(definition) if definition is not None
+                 else ("A1", "H12"))
+        fit = None
+        if definition is None:
+            self.align_line.setText("No plate on the deck.")
+        else:
+            slot = int(chosen[0])
+            held = self.rig.placement(slot, definition)
+            fit = self.rig.plate_fit(slot, definition)
+            if held.full:
+                words = "Full. Replace the plate."
+            elif fit is None:
+                done = [name for name, pose in zip(
+                    names, (held.first_pose, held.last_pose)) if pose]
+                words = ("Not aligned: center the holder over "
+                         f"{names[0]} and {names[1]}." if not done else
+                         f"{done[0]} centered. Center the other one.")
+            else:
+                words = (f"Aligned {surface.ago(held.measured_at)} · turned "
+                         f"{fit.turn_deg:+.2f}°")
+            if not held.full and held.next_well:
+                words += f" · next well {held.next_well}"
+            self.align_line.setText(words)
+            filled = (definition.wells[:definition.wells.index(held.next_well)]
+                      if held.next_well in definition.wells
+                      else list(definition.wells) if held.full else [])
+            self.wells.set_marked(chosen[0], filled, COLORS["planned"])
+        movable = free and tip_on and definition is not None
+        for which, name in enumerate(names):
+            self.corner_go[which].setText(f"Tool to {name}")
+            self.corner_mark[which].setText(f"{name} centered")
+            self.corner_go[which].setEnabled(movable)
+            self.corner_mark[which].setEnabled(movable)
+        self.replaced_button.setEnabled(definition is not None)
+        self.well_button.setEnabled(movable and fit is not None
+                                    and not held.full)
+
+    def _use_holder(self) -> None:
+        holder = tool.points(self.state).holder
+        if holder is None:
+            return
+        x, y = tool.well_offset(holder)
+        self.offsets[0].setValue(x)
+        self.offsets[1].setValue(y)
+        self._keep_fields()
+        self.rig._save()
+        self.tell(f"Well offset X {x:.2f}  Y {y:.2f}.")
 
     # -- the picture ---------------------------------------------------------
 
@@ -1516,7 +1866,6 @@ class SliceWindow(QMainWindow):
             free and tip_on and self.state.in_tip_ul > 0)
         self.return_button.setEnabled(free and rig.aspirated_at is not None)
         self.sample_button.setEnabled(free and self.state.sample is not None)
-        self.well_button.setEnabled(free and self.wells.chosen() is not None)
         self.frame_button.setEnabled(self.camera is not None)
         # A run reads the microscope (the calibration): no switch under it.
         switchable = not rig.lease.holding_run
@@ -1544,6 +1893,13 @@ class SliceWindow(QMainWindow):
             "Sample: X {:.2f}  Y {:.2f}  Z {:.2f}".format(*sample))
         self.map_line.setText(self._map_line())
         axis, needle, points = self._tool_lines()
+        self._show_surface(free, tip_on)
+        self._show_alignment()
+        holder = tool.points(self.state).holder
+        self.use_holder.setEnabled(holder is not None)
+        self.holder_line.setText(
+            "Holder: not measured." if holder is None else
+            "Holder from the axis: X {:+.2f}  Y {:+.2f}".format(*holder))
         self.axis_line.setText(axis)
         self.needle_line.setText(needle)
         self.points_line.setText(points)

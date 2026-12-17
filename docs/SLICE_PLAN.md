@@ -212,8 +212,16 @@ PTFE 膜碎片泡水後是透明的。可能的辨識方式依優先順序為偏
     - **Measure the axis**：沒裝工具時，nozzle 末端在畫面中間、接近對焦。找圓孔（`find_nozzle`）、對焦、再找一次，存 pixel、機器座標、相機和解析度（`axis_*`）。轉角相對中軸 = c − b（c = P0 − A·q0，b 是校正 map 的平移）。相機或解析度跟 map 不同就要重量。`NOZZLE_HOLE_MM` 是暫定的寬範圍，等拍到 nozzle 照片再定。
     - **Measure the needle**：每次 Calibrate 後量。工具下降 1 mm 到針口的焦平面、對焦、找針口（`find_mouth`，暗的圓），算 M(針口 pixel) − 當時位置，換成 **L 座標**（x 沿橫的刀片，y 垂直它、朝直的刀片）存起來，量完回到起點。L 座標在重裝後不變（兩張重裝照片差 0.01 mm），跟上次差超過 0.05 mm 就提示。新的 Calibrate 之後舊的針口不再使用，要重量。
     - **Holder**：輸入五角形中心的 L 座標和半徑，按 Save 或 Enter。
-    - 卡片列出相對中軸的 Corner、Needle、Holder（X、Y mm）和刀片相對 X 的角度。Calibrate 時兩片刀片的夾角跟上次差超過 1° 就提示檢查工具（偏離直角的 3° 門檻還沒做）。
-    - 還沒做：移到 well 時用 holder 偏移、放不進去就拒絕。
+    - 卡片列出相對中軸的 Corner、Needle、Holder（X、Y mm）和刀片相對 X 的角度。Calibrate 時兩片刀片的夾角跟上次差超過 1° 就提示檢查工具。
+    - **偏離直角**（2026-12-17）：Calibrate 時夾角偏離 90° 超過 `blade_square_tol_deg` 就提示檢查夾具。機台照片的夾角是 86–87.5°（已偏 3.5°），原定的 3° 會每次都提示，所以先設 5°，存在 `slices.json`。
+    - **移到 well**（2026-12-17）：Work 頁 Well 卡片顯示「Holder from the axis: X … Y …」，按 **Use the holder** 把 well 偏移的 X、Y 填成讓五角形中心對準 well 中心的值（中軸往反方向）。不檢查五角形放不放得進 well：製作時都會確認比 well 開口小。
+    - **每次擺放 plate 的校正**（2026-12-17，`slices/plate.py`，Work 頁 Well 卡片）：plate 每次放下都會有些微差異，放滿要換、或中途拿出來觀察再放回去也一樣，只靠圖面下降可能讓針撞到孔壁。
+      - **Tool to A1** 把工具移到圖面上 A1 的上方 3 mm（加上 X、Y 偏移，例如 Use the holder 的值），用 Controls 細步調到五角形在 well 正中、剛好在 rim 上方，按 **A1 centered**；H12 一樣做一次。
+      - 兩點算出 plate 的平移和旋轉，套用到所有 well。兩點的距離跟圖面差超過 0.3 mm（對錯 well、或沒有對在正中）就拒絕，第二點要重做。
+      - **Go to the well** 一定要先對準這次的擺放，否則拒絕（Align the plate first.）。高度是兩點對準時的 rim 高度加上 Z over the rim。五角形相對中軸的偏移已經在兩點的位置裡，不用另外加。
+      - 填 well 的順序是圖面的順序（A1、B1、C1…）。在 Go to the well 到的 well 按 Dispense，就算填了這格，自動選下一格；填完最後一格顯示「Full. Replace the plate.」，Go to the well 停用。圖上已填的 well 用另一個顏色標出。
+      - **Plate replaced…**：換 plate 或拿出來再放回去時按，清掉這次擺放的校正，問從哪一格繼續（下拉選單，預設是進行中的下一格，放滿後預設 A1），然後要重新對 A1 和 H12。
+      - 換成別的 labware、或把 plate 從 deck 拿掉，校正和進度都重新開始。
 - **(c) 用下方相機量 tip 偏移：不做。** 這是主程式用來換算「上方相機看到的位置」和「tip 位置」的距離（上方相機和 tip 都在龍門上，但不在同一點）。slices 找目標都在顯微鏡畫面裡做，工具相對中軸的偏移由 (b) 量。以後如果要用上方相機找目標再叫工具過去，才需要回頭做；只拍 well 照片存檔不需要。
 - 完成條件：機器知道有 tip，而且顯微鏡校正通過。
 
@@ -224,3 +232,9 @@ PTFE 膜碎片泡水後是透明的。可能的辨識方式依優先順序為偏
 - 跟第 3 步分開，是因為換 slice 或換 washing plate 時通常只要重量高度，不用重裝 tip。
 - 可以跳過，沿用第 2 步的數字。
 - 之後 block 0c（在 slice 周圍量數點擬合平面）可以從這一步延伸。
+- **（2026-12-17 完成，未上機）** `slices/surface.py`，Heights 步驟的 Surface 卡片：
+  - 選 Microscope 或 Lower camera（只有放在 deck 上的可選），卡片顯示「Slot 8 · Z 64.20 · typed」或「measured today」。
+  - **Move the tool over it**：顯微鏡有校正 map 時移到畫面正中間（碰到時看得到），否則移到該格中心；高度是存的表面 Z 上方 10 mm。
+  - 然後 Coarse 1 mm → Finer 0.5 mm → Finest 0.1 mm：每段用 Up / Down 往下，碰到按 It touches（往上一個該段的步長，換下一段），最後一段按 **Save surface**，存目前的 Z，工具直接往上升。跟原本存的差超過 3 mm 會先問。
+  - 存的值會同步到 Deck 頁 Heights 卡片的欄位；在那裡手動改數字，就回到「typed」。
+  - 這一步可以跳過：Next 一直可以按，程式開啟時也不會停在這一步。所有放在 deck 上的裝置都量過才打勾。需要工具裝著（沒裝時顯示 Put the tool on first.）。

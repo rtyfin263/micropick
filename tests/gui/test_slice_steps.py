@@ -98,16 +98,16 @@ def test_connected_without_the_microscope_it_opens_on_the_deck(connected):
     window = connected
     assert window.step == "deck"
     chips = window.step_bar.chips
-    assert [chip.done for chip in chips] == [True, False, False, False]
+    assert [chip.done for chip in chips] == [True, False, False, False, False]
     assert window.page_banners["deck"].isHidden()
     assert window.page_bodies["deck"].isEnabled()
     assert not window.footer.next.isEnabled()
     assert window.footer.sentence.text() == "Put the microscope on the deck."
 
 
-def _until_free(app, window):
+def _until_free(app, window, timeout=10.0):
     _until(app, lambda: window._worker is None
-           and not window.rig.lease.busy)
+           and not window.rig.lease.busy, timeout)
 
 
 def test_the_microscope_placed_the_deck_is_done(app, connected,
@@ -255,37 +255,44 @@ def test_a_stop_for_the_hand_is_said_in_a_box(app, connected):
 
 def test_the_tool_card_measures_the_needle_and_keeps_the_holder(
         app, connected, monkeypatch):
-    import numpy as np
+    """The card's buttons and lines; the measurements themselves, through
+    the mock microscope, are `tests/slices/test_tool.py`'s."""
+    from datetime import datetime, timezone
 
-    from micropick.slices import rig as rig_module
-    from micropick.slices.mock import START
+    from micropick.workflows.jog import Reached
 
     window = connected
     if window.role != "microscope" or window.camera is None:
         pytest.skip("the mock microscope is not shown")
-    monkeypatch.setattr(rig_module.Rig._corner_at, "__defaults__", (0.0,))
-    monkeypatch.setattr(rig_module, "FOCUS_SETTLE_S", 0.0)
-    monkeypatch.setattr(rig_module, "FRAMES_AFTER_SETTLING", 0)
     assert window.axis_line.text() == "Axis: not measured."
     assert window.needle_line.text() == "Needle: not measured."
     assert not window.axis_button.isEnabled()      # no map yet
     assert not window.needle_button.isEnabled()
 
     window.rig.register_manual_tip(51.83)          # the tool on, told
-    window.rig.api._pos = np.array(START, dtype=float)
+    state = window.state
+    # A map of this microscope, as Calibrate stores it (the bench's).
+    state.matrix = [[0.00377, -0.000103, 291.697487],
+                    [-0.000109, -0.003837, 139.191106]]
+    state.map_device, state.map_resolution = window.device, window._size()
+    state.map_measured_at = datetime.now(timezone.utc)
+    state.blade_across_px, state.blade_up_px = (-1.0, -0.01), (-0.05, -1.0)
     window._refresh()
-    window.calibrate_button.click()
-    _until_free(app, window)
-    window._refresh()
-    assert window.state.blade_across_px is not None
     assert not window.axis_button.isEnabled()      # the tool is on
     assert window.needle_button.isEnabled()
+
+    def measured(camera, device, *, cancel):
+        state.needle_in_l_mm = (-0.89, 0.72)
+        state.needle_map_at = state.map_measured_at
+        return Reached(window.rig.pose(), "Needle measured and saved.")
+
+    monkeypatch.setattr(window.rig, "measure_needle", measured)
     window.needle_button.click()
     _until_free(app, window)
     window._refresh()
-    assert window.state.needle_in_l_mm is not None
-    assert window.needle_line.text().startswith("Needle ")
-    assert window.needle_line.text().endswith("along and across the blade.")
+    assert window.needle_line.text() == (
+        "Needle -0.890, 0.720 mm from the corner, along and across the "
+        "blade.")
     assert "Blade at" in window.points_line.text()
 
     along, across, radius = window.holder_fields
@@ -298,3 +305,118 @@ def test_the_tool_card_measures_the_needle_and_keeps_the_holder(
     window.holder_save.click()
     assert window.state.holder_in_l_mm == pytest.approx((2.0, 1.5))
     assert window.state.holder_radius_mm == pytest.approx(2.6)
+
+
+def test_a_surface_is_touched_stage_by_stage(app, connected, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    from micropick.slices import surface
+
+    asked = []
+
+    def question(_parent, title, _text, *args, **kwargs):
+        asked.append(title)
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", question)
+    window = connected
+    window.rig.register_manual_tip(51.83)
+    window.rig.place_device("microscope", 8)
+    window._show_step("heights")
+    assert window.footer.next.isEnabled()              # optional
+    assert window.surface_buttons["microscope"].isChecked()
+    assert not window.surface_buttons["lower_camera"].isEnabled()
+    assert window.surface_line.text() == "Slot 8 · Z 64.20 · typed"
+    assert not window.touch_button.isEnabled()
+    window.surface_move.click()
+    _until_free(app, window)
+    window._refresh()
+    assert window._stage == 0
+    assert window.stage_line.text().startswith("1. Coarse: 1 mm steps.")
+    for _ in range(len(surface.STAGES) - 1):
+        window.surface_down.click()
+        _until_free(app, window)
+        window.touch_button.click()                    # up, and finer
+        _until_free(app, window)
+        window._refresh()
+    assert window.touch_button.text() == "Save surface"
+    window.surface_down.click()
+    _until_free(app, window)
+    window._refresh()
+    window.touch_button.click()
+    _until_free(app, window)
+    window._refresh()
+    # The mock has no surface: 9.9 mm from the one typed, asked first.
+    assert asked == ["Save this surface?"]
+    assert window.state.microscope_surface_at is not None
+    assert window.surface_line.text().endswith("measured today")
+    assert window.surface_fields["microscope"].value() == pytest.approx(
+        window.state.microscope_surface_mm)
+    assert window.step_bar.chips[3].done
+
+
+def test_the_holder_gives_the_well_offset(app, connected):
+    window = connected
+    assert window.holder_line.text() == "Holder: not measured."
+    assert not window.use_holder.isEnabled()
+    state = window.state
+    # A map, an axis and a holder, as measured.
+    state.matrix = [[0.004, 0.0, 290.0], [0.0, -0.004, 140.0]]
+    state.map_device, state.map_resolution = "mock", (1600, 1200)
+    state.blade_across_px, state.blade_up_px = (1.0, 0.0), (0.0, -1.0)
+    state.axis_pixel, state.axis_pose = (800.0, 600.0), (294.4, 136.8, 93.0)
+    state.axis_device, state.axis_resolution = "mock", (1600, 1200)
+    state.holder_in_l_mm, state.holder_radius_mm = (0.5, 0.5), 2.6
+    window._refresh()
+    assert window.use_holder.isEnabled()
+    window.use_holder.click()
+    x, y = (field.value() for field in window.offsets[:2])
+    assert state.well_offset[:2] == pytest.approx((x, y))
+    assert window.holder_line.text() == (
+        f"Holder from the axis: X {-x:+.2f}  Y {-y:+.2f}")
+
+
+def test_a_plate_is_aligned_then_filled_and_put_back(app, connected,
+                                                     monkeypatch):
+    import numpy as np
+    from PySide6.QtWidgets import QInputDialog
+
+    from micropick.slices import plate
+
+    window = connected
+    rig = window.rig
+    rig.load("corning_96_wellplate_360ul_flat", 5)
+    rig.register_manual_tip(51.83)
+    window._refresh()
+    slot, _id, definition, _well = window.wells.chosen()
+    assert window.align_line.text() == (
+        "Not aligned: center the holder over A1 and H12. · next well A1")
+    assert not window.well_button.isEnabled()
+    for which, well in enumerate(("A1", "H12")):
+        window.corner_go[which].click()
+        _until_free(app, window)
+        # Centered by hand: the plate a little off its drawing.
+        xy = plate.nominal(definition, int(slot), well) + (0.6, -0.4)
+        rig.api._pos = np.array((*xy, 75.0))
+        window.corner_mark[which].click()
+        _until_free(app, window)
+        window._refresh()
+    assert window.align_line.text().startswith("Aligned today · turned +0.00°")
+    assert window.well_button.isEnabled()
+
+    window.well_button.click()                      # A1, the next well
+    _until_free(app, window)
+    rig.aspirate(window.volume.value(), 100.0)
+    window._dispense()
+    _until_free(app, window)
+    window._refresh()
+    assert window.wells.chosen()[3] == "B1"
+    assert window.align_line.text().endswith("· next well B1")
+
+    monkeypatch.setattr(QInputDialog, "getItem",
+                        lambda *args: ("B1", True))
+    window.replaced_button.click()                  # out to look, back in
+    window._refresh()
+    assert window.align_line.text() == (
+        "Not aligned: center the holder over A1 and H12. · next well B1")
+    assert not window.well_button.isEnabled()

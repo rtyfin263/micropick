@@ -151,3 +151,17 @@ def test_a_nozzle_off_the_middle_asks_for_a_hand(rig):
     at(rig, (START[0] - 0.6, START[1] - 1.1, FOCUS_Z))   # the hole to one side
     with pytest.raises(NeedsHand, match="nozzle to the middle"):
         rig.measure_axis(camera, DEVICE, cancel=stop)
+
+
+def test_the_holder_goes_over_the_well():
+    assert tool.well_offset((1.9, -0.7)) == (-1.9, 0.7)
+
+def test_blades_off_square_are_said(rig):
+    camera, stop = rig.test_camera, threading.Event()
+    at(rig, START)
+    said = rig.calibrate(camera, DEVICE, 0.5, cancel=stop).said
+    assert "from square" not in said
+    rig.state.blade_square_tol_deg = -1.0          # any angle is too far
+    at(rig, START)
+    said = rig.calibrate(camera, DEVICE, 0.5, cancel=stop).said
+    assert said.endswith("from square: check the holder.")

@@ -959,17 +959,41 @@ back), against that map only (`needle_map_at`): a 21G mouth leaves a 0.4 mm cubo
 picture, its middle and radius) are kept in the L's own axes (x along the across
 blade, y square to it toward the up blade), which a remount does not change; a
 needle moved over `NEEDLE_CHANGE_MM` and blades turned over 1° since the last
-Calibrate are said.
+Calibrate are said, and blades off square by more than `blade_square_tol_deg`
+(5: the bench holder's are 3.5° off). The Well card's Use the holder fills the
+well offset's X and Y with the holder's (`tool.well_offset`); the holder's fit
+in a well is not checked (each is made smaller than the wells' opening).
 
-Its window is a row of steps (SLICE_PLAN §9), Connect › Deck › Tip › Work
-(`slices.steps`, no Qt), a page of cards beside the picture for each, the
+A plate is measured at each placement (`slices.plate`, the Well card): Tool to
+A1 (the drawing's corner well, 3 mm over its top, the well offset's X and Y
+added), the holder centered over it by hand just over the rim, A1 centered; the
+same for H12; the two poses give the plate's shift and turn
+(`Rig.mark_corner`, refused when their distance is 0.3 mm from the drawing's,
+the second forgotten), kept per slot (`SliceState.placements`). Go to the well
+is refused until then and goes through them (`Rig.to_aligned_well`: the axis
+at R·nominal + t, the holder's offset in the poses, at the rim's height plus Z
+over the rim). Wells fill in the drawing's order: a Dispense where Go to the
+well left the tool fills that well and chooses the next (`Rig.well_filled`),
+after the last the plate is full and Go to the well gray. Plate replaced… (out
+to look or full) asks which well to go on from, the next by default, A1 after a
+full plate, and forgets the alignment (`Rig.replace_plate`); another labware in
+the slot starts over.
+
+Its window is a row of steps (SLICE_PLAN §9), Connect › Deck › Tip › Heights ›
+Work (`slices.steps`, no Qt), a page of cards beside the picture for each, the
 `StepBar` over it and the `Footer` under it: a step's done mark and first unmet
 need come from the facts each time (`steps.state`), never a visit, so a run of the
 program later asks what a person sees; it opens on the first not done; a step whose
 need is not met has that need's banner ("Connect the robot first.", Go to Connect)
-and its cards disabled; Next only while the step is done. Work, the hand controls,
-is never done. A new step (heights, the tool calibration) is added to `steps` with
-its needs. The robot's address is typed on Connect and saved into the main
+and its cards disabled; Next only while the step is done (or optional). Work, the hand controls,
+is never done. Heights is optional (`steps.OPTIONAL`: Next never gray, never
+opened on), done when every device on the deck has its surface touched
+(`slices.surface`, the Surface card: the tool over it - the picture's middle
+through the map over the microscope, else the slot's center - 10 mm over the Z
+stored, then Coarse, Finer, Finest as Dish bottom's, It touches up by the stage's
+step, Save surface the Z then, the tool raised; over 3 mm from the one stored
+asked first; a surface typed on Deck's Heights card is as typed again, its
+`*_surface_at` None). A new step is added to `steps` with its needs. The robot's address is typed on Connect and saved into the main
 program's `settings.json` (`slices.address`, only `robot_host` and `robot_port`):
 both programs drive the same OT-2, so changed in either, both use it; a new
 address forgets the robot session (`Rig.set_address`), refused under a job.

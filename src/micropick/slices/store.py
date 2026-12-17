@@ -17,9 +17,29 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ..config.app_settings import settings_path
 from .manual_tip import DEFAULT_LENGTH_MM, DEFAULT_OVERLAP_MM
 
-__all__ = ["SliceState", "load_state", "save_state", "state_path"]
+__all__ = ["Placement", "SliceState", "load_state", "save_state",
+           "state_path"]
 
 log = logging.getLogger(__name__)
+
+
+class Placement(BaseModel):
+    """A plate as it was put down (`plate`): the axis's poses with the
+    holder centered over its first and last well, the shift and turn they
+    give, and the well to fill next."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    load_name: str
+    first_pose: tuple[float, float, float] | None = None
+    last_pose: tuple[float, float, float] | None = None
+    turn_deg: float | None = None
+    shift: tuple[float, float] | None = None
+    rim_z: float | None = None
+    spacing_error_mm: float | None = None
+    measured_at: datetime | None = None
+    next_well: str | None = None
+    full: bool = False
 
 
 class SliceState(BaseModel):
@@ -43,6 +63,11 @@ class SliceState(BaseModel):
     blade_across_px: tuple[float, float] | None = None
     blade_up_px: tuple[float, float] | None = None
     blade_angle_deg: float | None = None            # between the two blades
+    # The blades this far from square at a calibration: said. The holder of
+    # 2026-12-07 holds them 86 to 87.5 degrees apart (the bench photos), so
+    # the plan's 3 would be said at every calibration; a change since the
+    # last one is said by `Rig` at 1 degree.
+    blade_square_tol_deg: float = 5.0
 
     # The tool (`tool`, SLICE_PLAN §9 step 3b). The axis: the nozzle's hole
     # seen with no tool on, and the pose then; of one camera and mode.
@@ -76,6 +101,10 @@ class SliceState(BaseModel):
     lower_camera_slot: int | None = Field(default=None, ge=1, le=11)
     microscope_surface_mm: float = 64.2
     lower_camera_surface_mm: float = 64.2
+    # When each surface was touched with the tool (`surface`); None while
+    # it is as typed.
+    microscope_surface_at: datetime | None = None
+    lower_camera_surface_at: datetime | None = None
     # What a new robot session is loaded with: slot -> load name. No tip
     # rack: the tip is put on by hand (`manual_tip`).
     deck: dict[str, str] = Field(default_factory=lambda: {
@@ -86,6 +115,9 @@ class SliceState(BaseModel):
     manual_tip_length_mm: float = DEFAULT_LENGTH_MM
     manual_tip_overlap_mm: float = DEFAULT_OVERLAP_MM
     manual_tip_slot: int = Field(default=11, ge=1, le=11)
+
+    # Each plate's placement, by slot (`plate`).
+    placements: dict[str, Placement] = Field(default_factory=dict)
 
     # The count of what is in the tip, for the tip it was counted in.
     in_tip_ul: float = 0.0

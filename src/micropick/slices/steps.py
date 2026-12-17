@@ -1,26 +1,36 @@
 """Slice picking's steps, in the order of the work (SLICE_PLAN §9).
 
-Connect › Deck › Tip › Work: a step's done mark and its first unmet need
+Connect › Deck › Tip › Heights › Work: a step's done mark and its first unmet need
 come from the facts each time (`state`), never from a visit, so that a run
 done by the program later can ask the same thing a person sees. A step
 whose need is not met is dimmed under one sentence and a button to the step
 that meets it. Work, the hand controls, is never done: it is where the
-blocks will run.
+blocks will run. Heights is optional (`OPTIONAL`): the typed heights hold
+until measured, so Next is never gray there and a start never opens on it.
 
-The steps still to come (the surface heights, the tool calibration) are
-added here, with their needs, as they are built. No Qt here.
+A step still to come is added here, with its needs, as it is built. No Qt
+here.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-__all__ = ["Facts", "STEPS", "State", "TITLES", "TODO", "first_open",
-           "state"]
+__all__ = [
+    "OPTIONAL",
+    "STEPS",
+    "TITLES",
+    "TODO",
+    "Facts",
+    "State",
+    "first_open",
+    "state",
+]
 
-STEPS = ("connect", "deck", "tip", "work")
+STEPS = ("connect", "deck", "tip", "heights", "work")
 TITLES = {"connect": "Connect", "deck": "Deck", "tip": "Tip",
-          "work": "Work"}
+          "heights": "Heights", "work": "Work"}
+OPTIONAL = ("heights",)
 
 
 @dataclass(frozen=True)
@@ -32,6 +42,7 @@ class Facts:
     calibrated: bool = False         # the microscope's map, for its device
     microscope_placed: bool = False  # the microscope's slot chosen (`deck`)
     deck_problem: str = ""           # the first of `deck.problems`
+    surfaces_measured: bool = False  # `surface.all_measured`
 
 
 @dataclass(frozen=True)
@@ -47,7 +58,8 @@ class State:
 # What is left to do on a step not done, its needs met.
 TODO = {"connect": "Connect the robot.",
         "deck": "Put the microscope on the deck.",
-        "tip": "Put the tip on and calibrate."}
+        "tip": "Put the tip on and calibrate.",
+        "heights": "Touch each surface with the tool."}
 
 
 # What each step needs, in order: (fact met, sentence, step that meets it).
@@ -55,6 +67,9 @@ def _needs(step: str, facts: Facts) -> list[tuple[bool, str, str]]:
     connected = (facts.connected, "Connect the robot first.", "connect")
     if step in ("deck", "tip", "work"):
         return [connected]
+    if step == "heights":
+        return [connected,
+                (facts.tip_on is True, "Put the tool on first.", "tip")]
     return []
 
 
@@ -66,6 +81,8 @@ def _done(step: str, facts: Facts) -> bool:
                 and not facts.deck_problem)
     if step == "tip":
         return facts.connected and facts.tip_on is True and facts.calibrated
+    if step == "heights":
+        return facts.connected and facts.surfaces_measured
     return False
 
 
@@ -80,6 +97,7 @@ def state(step: str, facts: Facts) -> State:
 
 
 def first_open(facts: Facts) -> str:
-    """The step a start opens on: the first not done."""
-    return next((step for step in STEPS if not state(step, facts).done),
-                STEPS[-1])
+    """The step a start opens on: the first not done that is not
+    optional."""
+    return next((step for step in STEPS if step not in OPTIONAL
+                 and not state(step, facts).done), STEPS[-1])
