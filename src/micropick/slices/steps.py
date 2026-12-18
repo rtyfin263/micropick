@@ -1,12 +1,20 @@
-"""Slice picking's steps, in the order of the work (SLICE_PLAN §9).
+"""Slice picking's pages, in the order of the work (SLICE_PLAN §9).
 
-Connect › Deck › Tip › Heights › Work: a step's done mark and its first unmet need
-come from the facts each time (`state`), never from a visit, so that a run
-done by the program later can ask the same thing a person sees. A step
-whose need is not met is dimmed under one sentence and a button to the step
-that meets it. Work, the hand controls, is never done: it is where the
-blocks will run. Heights is optional (`OPTIONAL`): the typed heights hold
-until measured, so Next is never gray there and a start never opens on it.
+Three stages on the top bar: Setup › Plate › Picking. Setup, before water, is
+steps of its own on a bar under it - Connect › Deck › Tip › Heights › Slice
+(the connection, the deck and folders, the tool and the microscope's map, the
+surfaces, then the slice's first overview and numbering); once done, water is
+added and Plate (the plate aligned, a well tried) follows, then Picking. Two
+pages are on no bar, opened from Picking while it is paused and going back
+to it (`ASIDE`): Dish (the dish moved and its shift measured) and Manual
+(the hand controls).
+
+A step's done mark and its first unmet need come from the facts each time
+(`state`), never from a visit, so that a run done by the program later can
+ask the same thing a person sees. A step whose need is not met is dimmed
+under one sentence and a button to the step that meets it. Picking is never
+done. Heights is optional (`OPTIONAL`): the typed heights hold until
+measured, so Next is never gray there and a start never opens on it.
 
 A step still to come is added here, with its needs, as it is built. No Qt
 here.
@@ -17,19 +25,28 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 __all__ = [
+    "ASIDE",
     "OPTIONAL",
+    "SETUP",
+    "STAGES",
     "STEPS",
     "TITLES",
     "TODO",
     "Facts",
     "State",
     "first_open",
+    "stage_of",
     "state",
 ]
 
-STEPS = ("connect", "deck", "tip", "heights", "work")
+SETUP = ("connect", "deck", "tip", "heights", "slice")
+STEPS = (*SETUP, "plate", "picking")
+STAGES = ("setup", "plate", "picking")
+ASIDE = ("dish", "manual")
 TITLES = {"connect": "Connect", "deck": "Deck", "tip": "Tip",
-          "heights": "Heights", "work": "Work"}
+          "heights": "Heights", "slice": "Slice", "plate": "Plate",
+          "picking": "Picking", "setup": "Setup", "dish": "Dish",
+          "manual": "Manual"}
 OPTIONAL = ("heights",)
 
 
@@ -43,6 +60,8 @@ class Facts:
     microscope_placed: bool = False  # the microscope's slot chosen (`deck`)
     deck_problem: str = ""           # the first of `deck.problems`
     surfaces_measured: bool = False  # `surface.all_measured`
+    numbered: bool = False           # the slice's lattice set, matched
+    plate_aligned: bool = False      # the chosen plate's corners centered
 
 
 @dataclass(frozen=True)
@@ -59,17 +78,30 @@ class State:
 TODO = {"connect": "Connect the robot.",
         "deck": "Put the microscope on the deck.",
         "tip": "Put the tip on and calibrate.",
-        "heights": "Touch each surface with the tool."}
+        "heights": "Touch each surface with the tool.",
+        "slice": "Take the first overview, match and find the grid.",
+        "plate": "Center the plate's corner wells."}
+
+
+def stage_of(step: str) -> str:
+    """The top bar's stage a step is shown under."""
+    if step in SETUP:
+        return "setup"
+    return "picking" if step in ASIDE else step
 
 
 # What each step needs, in order: (fact met, sentence, step that meets it).
 def _needs(step: str, facts: Facts) -> list[tuple[bool, str, str]]:
     connected = (facts.connected, "Connect the robot first.", "connect")
-    if step in ("deck", "tip", "work"):
+    tool = (facts.tip_on is True, "Put the tool on first.", "tip")
+    if step in ("deck", "tip"):
         return [connected]
-    if step == "heights":
-        return [connected,
-                (facts.tip_on is True, "Put the tool on first.", "tip")]
+    if step in ("heights", "slice", "plate"):
+        return [connected, tool]
+    if step in ("picking", *ASIDE):
+        return [connected, tool,
+                (facts.numbered, "Number the slice first.", "slice"),
+                (facts.plate_aligned, "Align the plate first.", "plate")]
     return []
 
 
@@ -83,6 +115,10 @@ def _done(step: str, facts: Facts) -> bool:
         return facts.connected and facts.tip_on is True and facts.calibrated
     if step == "heights":
         return facts.connected and facts.surfaces_measured
+    if step == "slice":
+        return facts.connected and facts.numbered
+    if step == "plate":
+        return facts.connected and facts.plate_aligned
     return False
 
 

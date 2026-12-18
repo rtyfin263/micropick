@@ -979,13 +979,41 @@ to look or full) asks which well to go on from, the next by default, A1 after a
 full plate, and forgets the alignment (`Rig.replace_plate`); another labware in
 the slot starts over.
 
-Its window is a row of steps (SLICE_PLAN §9), Connect › Deck › Tip › Heights ›
-Work (`slices.steps`, no Qt), a page of cards beside the picture for each, the
-`StepBar` over it and the `Footer` under it: a step's done mark and first unmet
+Its window is three stages on a `StepBar` (SLICE_PLAN §9, `slices.steps`, no Qt):
+Setup › Plate › Picking. Setup, before water, has a bar of its own under it,
+Connect › Deck › Tip › Heights › Slice (Slice: the Overview card's first overview
+and match, the Grid card's first numbering). Slice done says "Add water to the
+dish." and goes on to Plate (the plate's corners centered, a well tried), Plate
+done to Picking (`_go_on`, only as a step becomes done on its own page). Two
+pages are on no bar (`steps.ASIDE`), opened from Picking paused and going back
+to it, nothing else leaving them: Dish (Move dish) and Manual (the hand
+controls: Liquid, Frames). Picking, paused, offers Well-plate calibration, Dish
+calibration and Manual, any or none, then Continue, which only then asks the
+cuboid to pick next (the rules' choice first) and the well it goes into
+(`_ContinueDialog`, `Rig.start_from`). Back from Manual the microscope's picture
+is matched against the one Manual was entered with (`match_overlap`, within
+`MANUAL_MOVED_PX`); moved or not found, Continue waits for a Dish calibration,
+made from that picture. Which cuboid is next is picking's, not a calibration's
+(`slices.picking.choose`, in the middle 70% only): the L's blades are always
+mounted pointing left and up, its corner on the cuboid's bottom right
+(`picking.LEFT_UP`; what Calibrate measures only checks it, "Check the tool."
+otherwise), so a cuboid can be picked only with nothing on its top and left.
+First any in view with one side touching; else, in a window of 7 x 7 cells
+(`WINDOW`) round the top left cuboid, one with both blade sides touching; after a
+pick the same window round it, one side before two; top left first; nothing
+there is no choice, and picking pauses for the operator (Manual, then Continue).
+Cells marked empty by a click (Mark empty) or skipped count as none. A cell's
+name is the slice's own (`Lattice`): R0C0 the cell the dish's middle lies in at
+the first overview, rows down and columns right, so a slice of any size and
+every move of its dish name a cuboid the same way, and `Lattice.center_mm`
+puts it in mm from that middle, along the cuts. The slice's name and the slices
+before and after it (Overview card; New slice: the next name, this one before)
+are kept in its overview, for the slices to be laid onto each other later. A page of cards beside the picture for
+each step, the `Footer` under it: a step's done mark and first unmet
 need come from the facts each time (`steps.state`), never a visit, so a run of the
 program later asks what a person sees; it opens on the first not done; a step whose
 need is not met has that need's banner ("Connect the robot first.", Go to Connect)
-and its cards disabled; Next only while the step is done (or optional). Work, the hand controls,
+and its cards disabled; Next only while the step is done (or optional). Picking
 is never done. Heights is optional (`steps.OPTIONAL`: Next never gray, never
 opened on), done when every device on the deck has its surface touched
 (`slices.surface`, the Surface card: the tool over it - the picture's middle
@@ -1029,6 +1057,45 @@ what holds). Without it the robot refuses to aspirate and its Z is the bare
 nozzle's. Manual tip on is clickable only while the robot knows no tip is on,
 Drop in place and Drop in trash only while it knows one is. The rack is never in
 the deck a new robot session loads.
+
+The grid a slice was chopped into (`slices.grid`, the Work page's Grid card,
+SLICE_PLAN §6 block 1): the cuboids' size (0.4 or 0.25 mm, or typed) and the
+cells' corner angle at their top left (90 by default, typed to fit a hand's
+cuts) are `slices.json`'s. Find grid looks at the microscope's frame off the GUI
+thread: the thin lines kept, the direction whose projection has the strongest
+period near the pitch (its amplitude, never the peak over the spectrum's
+median), the other at the corner angle, each line looked for near where the
+period puts it. Rows are the lines within 45 degrees of across, numbered from
+the picture's top left (R1C1). The corner the cuts give is said beside the grid,
+or in the refusal when the one set finds no second family, and used only by Use
+the corner found. Drawn over the live picture, as Detect cuboids is.
+
+The slice is seen whole from above (`slices.overview`, the Work page's Overview
+card): the upper camera at a saved pose over the microscope sees the dish, so the
+microscope's field lies at a fixed place in its picture, matched once on a dry
+slice (`register`: scale, turn and shift on the gradients, no flip by default:
+the view from below is a mirror, and its frames are shown mirrored once more;
+`overview_mirrored` for a microscope with a mirror in it). That set-up (Overview
+card: Save position, Take first overview, before water, Match the microscope) is
+kept apart from moving the dish. The first grid after the match sets the lattice
+(`Lattice`, fixed pitch, a mechanical chopper) on the first overview. The middle
+70% of the microscope's picture each way is picked (`PICK_MIDDLE`, drawn), then
+Dish calibration (Picking, paused) opens the Dish page: the grid before drawn in amber
+over the live picture, the dish moved by hand keeping the cuts along it (their
+angle looked at every `MOVE_LOOK_MS`, Finish moving gray past `TURNED_DEG`: the
+tool does not turn, so a turn is never made up for, only said); Finish moving
+takes the upper camera to the overview position, finds the rim (the shift
+roughly, `rim_to_slice`), then on the microscope finds the picture before in the
+one now within `OVERLAP_SEARCH_MM` of that (`match_overlap`, what was left round
+the picked middle), the shift to the micrometer, rim only when that fails and said;
+the slice's shift since the first overview is summed in `SliceOverview.shift` and
+the new grid named on the lattice. No step is left while moving. The tool stays
+on throughout: Move dish first raises it straight up out of the dish
+(`Rig.clear_of_dish`, slowly first) and takes the picture before once it is up,
+and the overview position is saved and gone to only while the robot knows the
+tool is on and with its end at `Rig.overview_floor` or above (the microscope's
+surface, `dish_height_mm` typed on the Overview card, `DISH_CLEARANCE_MM`).
+Names may be 0 or less, before the first R1C1.
 
 Light over the picture switches the rail lights, as the main program's: no lease,
 from what the robot reports, the button showing the robot's answer (`Rig.lights`,

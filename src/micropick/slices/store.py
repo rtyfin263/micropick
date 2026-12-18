@@ -17,8 +17,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ..config.app_settings import settings_path
 from .manual_tip import DEFAULT_LENGTH_MM, DEFAULT_OVERLAP_MM
 
-__all__ = ["Placement", "SliceState", "load_state", "save_state",
-           "state_path"]
+__all__ = ["OverviewMatch", "Placement", "SliceOverview", "SliceState",
+           "load_state", "save_state", "state_path"]
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +40,54 @@ class Placement(BaseModel):
     measured_at: datetime | None = None
     next_well: str | None = None
     full: bool = False
+
+
+class OverviewMatch(BaseModel):
+    """Where the microscope's picture lies in the upper camera's, taken at
+    the overview pose (`overview.Registration`): measured once, on a dry
+    slice, of these two cameras and modes."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    matrix: list[list[float]]
+    scale: float
+    turn_deg: float
+    mirrored: bool = False
+    score: float
+    micro_size: tuple[int, int]
+    upper_size: tuple[int, int]
+    micro_device: str | None = None
+    upper_device: str | None = None
+    measured_at: datetime | None = None
+
+
+class SliceOverview(BaseModel):
+    """The slice on the microscope now: its first overview, the dish's rim
+    in it, and the lattice of its cuboids once a grid set it (origin,
+    a step along a row, a step down a column, in that picture's pixels).
+    After each move of the dish (Move dish): the rim then (`rim_center`,
+    in the upper picture, None while not moved) and the slice's shift since
+    the first overview (`shift`, upper pixels), what its names go by."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    image: str
+    taken_at: datetime
+    # The slice's name and its neighbors in the stack, as typed: what its
+    # cuboids are found by later, the slices laid one onto the next.
+    name: str = ""
+    before: str = ""
+    after: str = ""
+    dish_center: tuple[float, float]
+    dish_radius: float
+    lattice: tuple[tuple[float, float], tuple[float, float],
+                   tuple[float, float]] | None = None
+    rim_center: tuple[float, float] | None = None
+    shift: tuple[float, float] = (0.0, 0.0)
+    moves: int = 0
+    # The cuboids picked and skipped, by their slice names (`picking`).
+    picked: list[str] = Field(default_factory=list)
+    skipped: list[str] = Field(default_factory=list)
 
 
 class SliceState(BaseModel):
@@ -115,6 +163,30 @@ class SliceState(BaseModel):
     manual_tip_length_mm: float = DEFAULT_LENGTH_MM
     manual_tip_overlap_mm: float = DEFAULT_OVERLAP_MM
     manual_tip_slot: int = Field(default=11, ge=1, le=11)
+
+    # The grid a slice was chopped into (`grid`): the cuboids' size, 0.4 or
+    # 0.25 mm or typed, and the cells' corner angle, typed to fit a hand's
+    # cuts.
+    cuboid_mm: float = Field(default=0.4, ge=0.1, le=2.0)
+    grid_corner_deg: float = Field(default=90.0, ge=30.0, le=150.0)
+
+    # The overview (`overview`): the pose the upper camera sees the dish
+    # from, the microscope's field in its picture, the dish's diameter,
+    # the rim's shift over the slice's (the rim stands higher; 1 until
+    # measured on the bench), and the slice on the microscope now.
+    overview_pose: tuple[float, float, float] | None = None
+    overview_match: OverviewMatch | None = None
+    overview_mirrored: bool = False
+    dish_diameter_mm: float = Field(default=35.0, gt=5.0, le=150.0)
+    # The dish's wall over the microscope's surface: the tool kept above it.
+    dish_height_mm: float = Field(default=15.0, gt=0.0, le=60.0)
+    rim_to_slice: float = Field(default=1.0, gt=0.5, le=2.0)
+    slice_overview: SliceOverview | None = None
+    # The slice under the microscope as typed, and the slices before and
+    # after it in the stack; kept into its overview when that is taken.
+    slice_name: str = "S1"
+    slice_before: str = ""
+    slice_after: str = ""
 
     # Each plate's placement, by slot (`plate`).
     placements: dict[str, Placement] = Field(default_factory=dict)

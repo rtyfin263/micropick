@@ -28,11 +28,12 @@ from pathlib import Path
 import cv2
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QDoubleValidator, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup,
                                QDialog, QDialogButtonBox, QFileDialog,
                                QGridLayout, QHBoxLayout, QInputDialog,
-                               QLabel, QLineEdit, QListWidget, QListWidgetItem,
+                               QComboBox, QLabel, QLineEdit, QListWidget,
+                               QListWidgetItem,
                                QMainWindow, QMessageBox, QStackedWidget,
                                QVBoxLayout, QWidget)
 
@@ -66,13 +67,22 @@ from ..workflows.jog import Reached
 from . import (address, calibration, cameras, manual_tip, plate, steps,
                surface, tool)
 from .corner import Corner, find_corner
+from .grid import BENCH_MM_PER_PX, PITCHES_MM, Grid, GridNotFound, find_grid
+from .overview import (OVERLAP_SEARCH_MM, TURNED_DEG, UNSURE_CELLS,
+                       UPPER_MM_PER_PX, Dish, Lattice, Moved, NotFound,
+                       Registration, find_dish, grid_turn, match_overlap,
+                       micro_shift, pick_area, register, upper_shift)
+from .rig import OVERVIEW_AT_MM
+from .store import OverviewMatch, SliceOverview
 from .limits import NeedsHand
 from . import deck as slice_deck
 from .cameras import NAMES, ROLES
 from .mock import DEVICES as MOCK_DEVICES
 from .mock import open_mock_camera
 from .rig import RESOLUTION, Rig, SliceRefused
-from .steps import OPTIONAL, STEPS, TITLES, Facts
+from . import picking
+from .steps import (ASIDE, OPTIONAL, SETUP, STAGES, STEPS, TITLES, Facts,
+                    stage_of)
 
 __all__ = ["SliceWindow"]
 
@@ -110,6 +120,129 @@ ALIGN_OFF_WORDS = ("Align the blade was on for 5 minutes and is now off. "
 CROSS_COLOR = (0, 215, 255)          # amber
 BLADE_COLOR = (255, 0, 255)          # magenta
 ON_THE_MIDDLE_PX = 3
+
+
+# The grid found on a slice, in a color of its own (BGR): cyan.
+GRID_COLOR = (255, 255, 0)
+# A corner angle the picture gives this far from the one set is offered.
+OFFER_DEG = 0.3
+# Moving the dish (Move dish): how often the cuts' angle is looked at while
+# it is moved, the grid before the move (amber) and the picked middle (gray),
+# and how long a camera is given once open before it is read.
+MOVE_LOOK_MS = 3000
+BEFORE_COLOR = (0, 215, 255)
+PICK_COLOR = (190, 190, 190)
+SETTLE_MS = 1000
+# The cuboid picked next, drawn over the grid (BGR): orange.
+TARGET_COLOR = (0, 140, 255)
+# Back from Manual: the picture this far from the one before, or not found
+# in it, and the dish is calibrated again before picking goes on.
+MANUAL_MOVED_PX = 2.0
+MOVE_STEPS = (("The tool is raised. Move the dish, keeping the cuts along "
+               "the drawn grid."),
+              "The upper camera measures the shift.",
+              "The microscope finds the grid and its names.")
+
+
+def _row_col(name: str) -> tuple[str, str]:
+    """"R3C-1" -> ("3", "-1")."""
+    row, col = name[1:].split("C")
+    return row, col
+
+
+def grid_marks(found: Grid | None, names: dict | None = None,
+               color=GRID_COLOR) -> list:
+    """Each cell's outline, and the rows' and columns' numbers beside the
+    first column's and over the first row's: the grid's own, or the
+    slice's (`names`, a cell's name to its name on the lattice)."""
+    if found is None:
+        return []
+    names = names or {}
+    marks = []
+    for cell in found.cells:
+        row, col = _row_col(names.get(cell.name, cell.name))
+        marks.append(overlays.Polyline(
+            points=np.rint(cell.corners).astype(np.int32), closed=True,
+            color=color, thickness=1))
+        u, v = cell.center
+        if cell.col == 1:
+            marks.append(overlays.Text(text=row,
+                                       org=(round(u) - 12, round(v) + 8),
+                                       color=color, scale=0.8))
+        if cell.row == 1:
+            marks.append(overlays.Text(text=col,
+                                       org=(round(u) - 12, round(v) - 24),
+                                       color=color, scale=0.8))
+    return marks
+
+
+def grid_words(found: Grid | GridNotFound | None) -> str:
+    """What the last look found: "12 × 15 cuboids · 0.40 × 0.39 mm · rows
+    at +2.0°", or why none."""
+    if found is None:
+        return ""
+    if isinstance(found, GridNotFound):
+        return str(found)
+    rows, cols = found.shape
+    if not rows:
+        return "Cuts found, but no whole cuboid in the picture."
+    across, down = found.pitch_mm
+    words = (f"{rows} × {cols} cuboids · {across:.2f} × {down:.2f} mm · "
+             f"rows at {found.rows.angle_deg:+.1f}°")
+    measured = found.measured_deg
+    if measured is not None and abs(measured - found.corner_deg) >= OFFER_DEG:
+        words += f" · corners {measured:.1f}°"
+    return words
+
+
+# The overview's marks (BGR): the dish's rim, and the microscope's field.
+RIM_COLOR = (0, 200, 0)
+FIELD_COLOR = (0, 215, 255)
+
+
+def registration_of(match: OverviewMatch) -> Registration:
+    return Registration(matrix=tuple(map(tuple, match.matrix)),
+                        scale=match.scale, turn_deg=match.turn_deg,
+                        mirrored=match.mirrored, score=match.score,
+                        micro_size=tuple(match.micro_size))
+
+
+def lattice_of(held: SliceOverview) -> Lattice | None:
+    if held.lattice is None:
+        return None
+    origin, col_step, row_step = held.lattice
+    return Lattice(origin=tuple(origin), col_step=tuple(col_step),
+                   row_step=tuple(row_step))
+
+
+def next_name(name: str) -> str:
+    """"S12" -> "S13": the number at its end one more, else "-2" added."""
+    head = name.rstrip("0123456789")
+    digits = name[len(head):]
+    if not digits:
+        return f"{name}-2" if name else "S1"
+    return f"{head}{int(digits) + 1:0{len(digits)}d}"
+
+
+def pick_marks(size) -> list:
+    """The middle picked before the dish is moved (`overview.pick_area`)."""
+    x0, y0, x1, y1 = pick_area(size)
+    return [overlays.Polyline(
+        points=np.array(((x0, y0), (x1, y0), (x1, y1), (x0, y1)), np.int32),
+        closed=True, color=PICK_COLOR, thickness=1)]
+
+
+def moved_words(shift_mm) -> str:
+    """"Dish moved 2.31 mm left, 0.80 mm up", as the overview shows it."""
+    dx, dy = shift_mm
+    if math.hypot(dx, dy) < 0.01:
+        return "Dish not moved."
+    parts = []
+    if abs(dx) >= 0.01:
+        parts.append(f"{abs(dx):.2f} mm {'right' if dx > 0 else 'left'}")
+    if abs(dy) >= 0.01:
+        parts.append(f"{abs(dy):.2f} mm {'down' if dy > 0 else 'up'}")
+    return "Dish moved " + ", ".join(parts) + "."
 
 
 def _line_across(size, rho: float, theta: float) -> np.ndarray:
@@ -165,6 +298,39 @@ LOOK_HELP = MOUSE_HELP[1:]
 # A frame's file name starts with its camera's word; the microscope's
 # keeps "frame", as before there were three.
 FRAME_WORDS = {"microscope": "frame", "upper": "upper", "lower": "lower"}
+
+
+class _ContinueDialog(QDialog):
+    """Continue: the cuboid picked next, by its slice name (the rules'
+    choice first), and the well it goes into (the next empty one first)."""
+
+    def __init__(self, cells: list[str], cell: str | None, wells: list[str],
+                 well: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Continue")
+        column = QVBoxLayout(self)
+        self.cells = QComboBox(self)
+        self.cells.addItems(cells)
+        if cell in cells:
+            self.cells.setCurrentText(cell)
+        self.wells = QComboBox(self)
+        self.wells.addItems(wells)
+        self.wells.setCurrentText(well)
+        row = QHBoxLayout()
+        row.addWidget(labeled("Pick", self.cells))
+        row.addWidget(labeled("Into well", self.wells))
+        column.addLayout(row)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel, parent=self)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(
+            "Continue")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        column.addWidget(buttons)
+
+    def choice(self) -> tuple[str, str]:
+        return self.cells.currentText(), self.wells.currentText()
 
 
 class _SlotDialog(QDialog):
@@ -324,13 +490,22 @@ class SliceWindow(QMainWindow):
                  "tip": (self._tip_card, self._calibration_card,
                          self._tool_card),
                  "heights": (self._surface_card,),
-                 "work": (self._liquid_card, self._well_card,
-                          self._frames_card)}
-        for step in STEPS:
+                 "slice": (self._overview_card, self._grid_card),
+                 "plate": (self._plate_card, self._well_card),
+                 "picking": (self._picking_card,),
+                 "manual": (self._manual_card, self._liquid_card,
+                            self._frames_card)}
+        for step in (*STEPS, "manual"):
             self.side.addWidget(self._page(step, cards[step]))
+        self.move_page = self._move_page()
+        self.side.addWidget(self.move_page)
+        self.pages["dish"] = self.move_page
 
-        self.step_bar = StepBar([TITLES[step] for step in STEPS])
-        self.step_bar.clicked.connect(lambda n: self._show_step(STEPS[n]))
+        # The stages on top; Setup's own steps under them while it is shown.
+        self.stage_bar = StepBar([TITLES[stage] for stage in STAGES])
+        self.stage_bar.clicked.connect(lambda n: self._show_stage(STAGES[n]))
+        self.step_bar = StepBar([TITLES[step] for step in SETUP])
+        self.step_bar.clicked.connect(lambda n: self._show_step(SETUP[n]))
         self.footer = Footer()
         self.footer.back_clicked.connect(lambda: self._step_by(-1))
         self.footer.next_clicked.connect(lambda: self._step_by(1))
@@ -339,6 +514,7 @@ class SliceWindow(QMainWindow):
         frame = QVBoxLayout(central)
         frame.setContentsMargins(0, 0, 0, 0)
         frame.setSpacing(0)
+        frame.addWidget(self.stage_bar)
         frame.addWidget(self.step_bar)
         frame.addWidget(FeedRow(self.view, self.side), 1)
         frame.addWidget(self.footer)
@@ -346,10 +522,49 @@ class SliceWindow(QMainWindow):
         self.step: str = STEPS[0]
         self._step_chosen = False
         self._navigation: tuple | None = None
+        # Each step done at the last look, so that Slice and Plate done go on
+        # by themselves (`_go_on`); the last Setup step shown.
+        self._was_done: dict[str, bool] = {}
+        self._setup_step = SETUP[0]
         self._bind_keys()
         QApplication.instance().focusChanged.connect(self._focus_moved)
 
         self._found: Corner | None = None
+        # The grid last looked for (`grid`): found, or why not.
+        self._grid: Grid | GridNotFound | None = None
+        self._gridding: Worker | None = None
+        # The overview (`overview`): its first picture, and the slice's
+        # names of the grid's cells.
+        self._reference: np.ndarray | None = None
+        self._names: dict[str, str] = {}
+        self._turn = 0.0
+        self._overviewing: Worker | None = None
+        self._matching: Worker | None = None
+        # Moving the dish: the phase ("move", "upper", "micro" or None),
+        # the grid and microscope frame before, the cuts' turn last seen
+        # while moving, the rim after, and the look or step in hand.
+        self._moving: str | None = None
+        self._before: tuple[Grid, np.ndarray] | None = None
+        self._move_turn: float | None = None
+        self._move_seen = False
+        self._move_rim: Dish | None = None
+        self._move_look: Worker | None = None
+        self._move_work: Worker | None = None
+        self._move_due = False
+        # Where the numbering is known: a grid named and the microscope's
+        # frame it was found on. Manual left with the picture changed: the
+        # dish is calibrated again, from the frame Manual was entered with.
+        self._known: tuple[Grid, np.ndarray] | None = None
+        self._grid_frame: np.ndarray | None = None
+        self._manual_from: tuple[Grid, np.ndarray] | None = None
+        self._must_calibrate = False
+        # The cuboid chosen in Continue, by its slice name, over the rules'.
+        self._chosen_cell: str | None = None
+        self._manual_check: Worker | None = None
+        self._manual_check_due = False
+        self._move_timer = QTimer(self)
+        self._move_timer.setInterval(MOVE_LOOK_MS)
+        self._move_timer.timeout.connect(self._look_while_moving)
         self._finding: Future | None = None
         self._finder = ThreadPoolExecutor(1, thread_name_prefix="blade")
         self._crosshair_before = True
@@ -410,18 +625,59 @@ class SliceWindow(QMainWindow):
                      calibrated=self._microscope_map() is not None,
                      microscope_placed=self.state.microscope_slot is not None,
                      deck_problem=problems[0] if problems else "",
-                     surfaces_measured=surface.all_measured(self.state))
+                     surfaces_measured=surface.all_measured(self.state),
+                     numbered=self._numbered(),
+                     plate_aligned=self._plate_aligned())
 
-    def _show_step(self, step: str) -> None:
+    def _numbered(self) -> bool:
+        held = self.state.slice_overview
+        return (held is not None and held.lattice is not None
+                and self.state.overview_match is not None)
+
+    def _plate_aligned(self) -> bool:
+        chosen = self.wells.chosen()
+        return (chosen is not None
+                and self.rig.plate_fit(int(chosen[0]), chosen[2]) is not None)
+
+    def _show_step(self, step: str, *, force: bool = False) -> None:
+        if self._moving is not None:
+            self.refuse("Finish or cancel moving the dish first.")
+            self._refresh()
+            return
+        if self.step in ASIDE and not force:
+            self.refuse("Go back to Picking first.")
+            self._refresh()
+            return
         self._step_chosen = True
         self.step = step
+        if step in SETUP:
+            self._setup_step = step
         self.side.setCurrentWidget(self.pages[step])
         self._refresh()
 
+    def _show_stage(self, stage: str) -> None:
+        """A stage on the top bar: Setup on the step last shown there."""
+        self._show_step(self._setup_step if stage == "setup" else stage)
+
     def _step_by(self, delta: int) -> None:
+        if self.step not in STEPS:
+            return
         index = STEPS.index(self.step) + delta
         if 0 <= index < len(STEPS):
             self._show_step(STEPS[index])
+
+    def _go_on(self, states) -> None:
+        """Slice done: water in the dish, then Plate. Plate done: Picking.
+        Only as it becomes done on its own page."""
+        for step, after in (("slice", "plate"), ("plate", "picking")):
+            was = self._was_done.get(step)
+            done = states[step].done
+            self._was_done[step] = done
+            if was is False and done and self.step == step \
+                    and self._moving is None:
+                if step == "slice":
+                    self.tell("Setup done. Add water to the dish.")
+                QTimer.singleShot(0, lambda a=after: self._show_step(a))
 
     def _meet_need(self, step: str) -> None:
         """The banner's button: to the step that meets the need."""
@@ -433,13 +689,25 @@ class SliceWindow(QMainWindow):
         """Each step's mark, the banner of the shown one's need, and Next.
         Until a step is chosen, the first not done is shown."""
         facts = self._facts()
-        if not self._step_chosen:
+        if not self._step_chosen and self._moving is None \
+                and self.step not in ASIDE:
             self.step = steps.first_open(facts)
+            if self.step in SETUP:
+                self._setup_step = self.step
             self.side.setCurrentWidget(self.pages[self.step])
-        states = {step: steps.state(step, facts) for step in STEPS}
-        self.step_bar.set_state(STEPS.index(self.step),
-                                [states[step].done for step in STEPS])
+        states = {step: steps.state(step, facts) for step in (*STEPS, *ASIDE)}
+        self._go_on(states)
+        stage = stage_of(self.step)
+        setup_done = all(states[step].done or step in OPTIONAL
+                         for step in SETUP)
+        self.stage_bar.set_state(STAGES.index(stage),
+                                 [setup_done, states["plate"].done, False])
+        self.step_bar.setVisible(stage == "setup")
+        self.step_bar.set_state(SETUP.index(self._setup_step),
+                                [states[step].done for step in SETUP])
         for step, state in states.items():
+            if step not in self.page_banners:
+                continue
             banner = self.page_banners[step]
             banner.setVisible(bool(state.need))
             if state.need:
@@ -449,7 +717,9 @@ class SliceWindow(QMainWindow):
         current = states[self.step]
         last = self.step == STEPS[-1]
         # Laid out again only when it changed: this runs at each pose read.
-        navigation = (self.step != STEPS[0], not last,
+        aside = self._moving is not None or self.step in ASIDE
+        navigation = (self.step != STEPS[0] and not aside,
+                      not last and not aside,
                       current.done or self.step in OPTIONAL)
         if navigation != self._navigation:
             self._navigation = navigation
@@ -878,6 +1148,266 @@ class SliceWindow(QMainWindow):
             rows.append(f"Blade at {found.blade_deg:.1f}° from X")
         return axis, needle, "\n".join(rows)
 
+    def _grid_card(self) -> QWidget:
+        """The grid the slice was chopped into, found on the microscope's
+        picture (`grid`): the cuboids' size and the cells' corner angle,
+        then Find grid; drawn over the picture until found again."""
+        box = card(self)
+        column = box.layout()
+        column.addWidget(heading("Grid", 3, box))
+        fields = QHBoxLayout()
+        self.cuboid_size = QComboBox(box)
+        self.cuboid_size.setEditable(True)
+        self.cuboid_size.addItems([f"{mm:g}" for mm in PITCHES_MM])
+        self.cuboid_size.setValidator(QDoubleValidator(0.1, 2.0, 3,
+                                                       self.cuboid_size))
+        self.cuboid_size.setCurrentText(f"{self.state.cuboid_mm:g}")
+        self.cuboid_size.setFixedWidth(96)
+        self.cuboid_size.setToolTip("0.4 or 0.25 mm, or another typed.")
+        self.corner_field = number_field(box, self.state.grid_corner_deg,
+                                         (30.0, 150.0), decimals=1, step=0.5)
+        self.corner_field.setToolTip(
+            "The cuboids' corner at their top left, as cut by hand.")
+        fields.addWidget(labeled("Cuboid, mm", self.cuboid_size))
+        fields.addWidget(labeled("Corner, °", self.corner_field))
+        fields.addStretch(1)
+        column.addLayout(fields)
+        self.grid_line = muted_label("", box)
+        self.grid_line.setWordWrap(True)
+        reserve(self.grid_line)
+        column.addWidget(self.grid_line)
+        row = QHBoxLayout()
+        self.find_grid_button = secondary_button("Find grid", box)
+        self.find_grid_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.find_grid_button.clicked.connect(self._find_grid)
+        self.use_corner_button = secondary_button("Use the corner found", box)
+        self.use_corner_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.use_corner_button.setToolTip(
+            "The corner angle the cuts give, then the grid found again.")
+        self.use_corner_button.clicked.connect(self._use_corner)
+        self.clear_grid_button = secondary_button("Clear", box)
+        self.clear_grid_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.clear_grid_button.clicked.connect(self._clear_grid)
+        row.addWidget(self.find_grid_button)
+        row.addWidget(self.use_corner_button)
+        row.addWidget(self.clear_grid_button)
+        row.addStretch(1)
+        column.addLayout(row)
+        return box
+
+    def _plate_card(self) -> QWidget:
+        """The plate's stage: water first, then the corners and a well."""
+        box = card(self)
+        column = box.layout()
+        column.addWidget(heading("Plate", 3, box))
+        line = muted_label("Water in the dish first. Center the plate's "
+                           "corner wells, then try a well.", box)
+        line.setWordWrap(True)
+        column.addWidget(line)
+        row = QHBoxLayout()
+        self.plate_back = secondary_button("Back to Picking", box)
+        self.plate_back.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.plate_back.clicked.connect(lambda: self._show_step("picking"))
+        row.addWidget(self.plate_back)
+        row.addStretch(1)
+        column.addLayout(row)
+        return box
+
+    def _picking_card(self) -> QWidget:
+        """Picking: the cuboid next in the middle of the picture, and while
+        paused the calibrations and Manual, then Continue from a well."""
+        box = card(self)
+        column = box.layout()
+        column.addWidget(heading("Picking", 3, box))
+        self.picking_line = muted_label("", box)
+        self.picking_line.setWordWrap(True)
+        reserve(self.picking_line)
+        column.addWidget(self.picking_line)
+        self.target_line = muted_label("", box)
+        self.target_line.setWordWrap(True)
+        column.addWidget(self.target_line)
+        self.place_line = muted_label("", box)
+        self.place_line.setWordWrap(True)
+        column.addWidget(self.place_line)
+        row = QHBoxLayout()
+        self.find_here = secondary_button("Find grid", box)
+        self.find_here.clicked.connect(self._find_grid)
+        self.skip_button = secondary_button("Skip", box)
+        self.skip_button.setToolTip("The next cuboid not picked.")
+        self.skip_button.clicked.connect(self._skip_target)
+        for button in (self.find_here, self.skip_button):
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            row.addWidget(button)
+        row.addStretch(1)
+        self.empty_switch = Switch("Mark empty", parent=box)
+        self.empty_switch.setToolTip("A click on a cell counts it as empty, "
+                                     "or as a cuboid again.")
+        row.addWidget(self.empty_switch)
+        column.addLayout(row)
+        column.addWidget(muted_label("While paused:", box))
+        row = QHBoxLayout()
+        self.plate_cal_button = secondary_button("Well-plate calibration",
+                                                 box)
+        self.plate_cal_button.clicked.connect(
+            lambda: self._show_step("plate"))
+        self.dish_cal_button = secondary_button("Dish calibration", box)
+        self.dish_cal_button.clicked.connect(self._start_move)
+        for button in (self.plate_cal_button, self.dish_cal_button):
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            row.addWidget(button)
+        row.addStretch(1)
+        column.addLayout(row)
+        row = QHBoxLayout()
+        self.manual_button = secondary_button("Manual", box)
+        self.manual_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.manual_button.clicked.connect(self._enter_manual)
+        row.addWidget(self.manual_button)
+        row.addStretch(1)
+        self.continue_button = primary_button("Continue", box)
+        self.continue_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.continue_button.clicked.connect(self._continue_picking)
+        row.addWidget(self.continue_button)
+        column.addLayout(row)
+        return box
+
+    def _manual_card(self) -> QWidget:
+        box = card(self)
+        column = box.layout()
+        column.addWidget(heading("Manual", 3, box))
+        line = muted_label("Back to Picking checks the microscope's picture: "
+                           "moved, the dish is calibrated again.", box)
+        line.setWordWrap(True)
+        column.addWidget(line)
+        row = QHBoxLayout()
+        self.manual_back = primary_button("Back to Picking", box)
+        self.manual_back.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.manual_back.clicked.connect(self._leave_manual)
+        row.addWidget(self.manual_back)
+        row.addStretch(1)
+        column.addLayout(row)
+        return box
+
+    def _move_page(self) -> QWidget:
+        """Moving the dish: its three steps, the first by hand."""
+        page = QWidget()
+        page.setObjectName("plain")
+        column = QVBoxLayout(page)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(SPACING)
+        box = card(page)
+        box.setFixedWidth(SIDE_WIDTH)
+        inner = box.layout()
+        inner.addWidget(heading("Move dish", 3, box))
+        self.move_step_lines = []
+        for n, words in enumerate(MOVE_STEPS, 1):
+            line = muted_label(f"{n}. {words}", box)
+            line.setWordWrap(True)
+            inner.addWidget(line)
+            self.move_step_lines.append(line)
+        self.move_line = muted_label("", box)
+        self.move_line.setWordWrap(True)
+        reserve(self.move_line)
+        inner.addWidget(self.move_line)
+        row = QHBoxLayout()
+        self.finish_move = primary_button("Finish moving", box)
+        self.finish_move.clicked.connect(self._finish_move)
+        self.cancel_move = secondary_button("Cancel", box)
+        self.cancel_move.clicked.connect(self._cancel_move)
+        for button in (self.finish_move, self.cancel_move):
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            row.addWidget(button)
+        row.addStretch(1)
+        inner.addLayout(row)
+        column.addWidget(box)
+        column.addStretch(1)
+        return page
+
+    def _overview_card(self) -> QWidget:
+        """The slice seen whole from above (`overview`): the upper camera's
+        pose over the microscope, the microscope's field matched in its
+        picture once, and the slice's overviews, the first before water."""
+        box = card(self)
+        column = box.layout()
+        column.addWidget(heading("Overview", 3, box))
+        names = QHBoxLayout()
+        self.slice_fields = {}
+        for key, title in (("slice_name", "Slice"),
+                           ("slice_before", "Before it"),
+                           ("slice_after", "After it")):
+            field = QLineEdit(getattr(self.state, key), box)
+            field.setFixedWidth(96)
+            field.editingFinished.connect(self._keep_slice_names)
+            names.addWidget(labeled(title, field))
+            self.slice_fields[key] = field
+        self.slice_fields["slice_name"].setToolTip(
+            "This slice's name, kept with its cuboids.")
+        self.slice_fields["slice_before"].setToolTip(
+            "The slice cut before it in the stack, if any.")
+        self.slice_fields["slice_after"].setToolTip(
+            "The slice cut after it in the stack, if any.")
+        names.addStretch(1)
+        column.addLayout(names)
+        self.overview_pose_line = muted_label("", box)
+        self.overview_pose_line.setWordWrap(True)
+        column.addWidget(self.overview_pose_line)
+        fields = QHBoxLayout()
+        self.dish_height = number_field(box, self.state.dish_height_mm,
+                                        (1.0, 60.0), decimals=1, step=0.5)
+        self.dish_height.setToolTip(
+            "The dish's wall over the microscope's surface. The tool's end "
+            "stays above it at the overview position.")
+        fields.addWidget(labeled("Dish height, mm", self.dish_height))
+        fields.addStretch(1)
+        column.addLayout(fields)
+        row = QHBoxLayout()
+        self.overview_save = secondary_button("Save position", box)
+        self.overview_save.setToolTip("Where the upper camera sees the whole "
+                                      "dish.")
+        self.overview_save.clicked.connect(self._save_overview_pose)
+        self.overview_go = secondary_button("Go there", box)
+        self.overview_go.clicked.connect(
+            lambda: self._run(self.rig.to_overview_pose,
+                              "going to the overview position"))
+        for button in (self.overview_save, self.overview_go):
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            row.addWidget(button)
+        row.addStretch(1)
+        column.addLayout(row)
+        self.match_line = muted_label("", box)
+        self.match_line.setWordWrap(True)
+        column.addWidget(self.match_line)
+        self.slice_line = muted_label("", box)
+        self.slice_line.setWordWrap(True)
+        reserve(self.slice_line)
+        column.addWidget(self.slice_line)
+        row = QHBoxLayout()
+        self.take_overview = secondary_button("Take first overview", box)
+        self.take_overview.setToolTip(
+            "The upper camera's picture of the dish, before water: what the "
+            "slice's names go by.")
+        self.take_overview.clicked.connect(self._take_overview)
+        self.match_button = secondary_button("Match the microscope", box)
+        self.match_button.setToolTip(
+            "Where the microscope's picture lies in the first overview: "
+            "once, on a dry slice.")
+        self.match_button.clicked.connect(self._match_microscope)
+        for button in (self.take_overview, self.match_button):
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            row.addWidget(button)
+        row.addStretch(1)
+        column.addLayout(row)
+        row = QHBoxLayout()
+        self.overview_switch = Switch("Show overview", parent=box)
+        self.overview_switch.toggled.connect(self._overview_toggled)
+        row.addWidget(self.overview_switch)
+        row.addStretch(1)
+        self.new_slice_button = secondary_button("New slice", box)
+        self.new_slice_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.new_slice_button.clicked.connect(self._new_slice)
+        row.addWidget(self.new_slice_button)
+        column.addLayout(row)
+        return box
+
     def _liquid_card(self) -> QWidget:
         box = card(self)
         column = box.layout()
@@ -1041,6 +1571,12 @@ class SliceWindow(QMainWindow):
         error = getattr(self._worker, "error", None)
         self._job_ended()
         self._target = None
+        if self._moving == "upper":
+            self._move_failed(reason)
+            self._read_pose()
+            return
+        if self._moving == "rise":
+            self._end_move()
         if isinstance(error, NeedsHand):
             self._ask_by_hand(reason)
         else:
@@ -1229,6 +1765,14 @@ class SliceWindow(QMainWindow):
         state.flow_rate = self.flow.value()
         state.well_offset = tuple(f.value() for f in self.offsets)
         state.manual_tip_length_mm = self.tip_length.value()
+        try:
+            size = float(self.cuboid_size.currentText())
+        except ValueError:
+            size = state.cuboid_mm
+        state.cuboid_mm = min(2.0, max(0.1, size))
+        self.cuboid_size.setCurrentText(f"{state.cuboid_mm:g}")
+        state.grid_corner_deg = self.corner_field.value()
+        state.dish_height_mm = self.dish_height.value()
 
     def _aspirate(self) -> None:
         self._keep_fields()
@@ -1411,6 +1955,9 @@ class SliceWindow(QMainWindow):
         return self.rig.pixel_map(self.state.device, self._size())
 
     def _picture_clicked(self, u: float, v: float) -> None:
+        if self.step == "picking" and self.empty_switch.isChecked():
+            self._mark_empty(u, v)
+            return
         self.setFocus()
         if not self._microscope_shown():
             return
@@ -1539,6 +2086,7 @@ class SliceWindow(QMainWindow):
             return
         self.shown = self.state.shown = role
         self.rig._save()
+        self.overview_switch.setChecked(False)
         self._open_shown()
 
     def _open_shown(self) -> None:
@@ -1589,10 +2137,15 @@ class SliceWindow(QMainWindow):
                 or name != cameras.device_of(self.state, self.shown)):
             self._open_shown()
             return
+        self._move_on()
+        self._check_after_manual()
         self._refresh()
 
     def _camera_failed(self, reason: str) -> None:
         self._opening = None
+        if self._moving in ("upper", "micro"):
+            self._move_failed(reason)
+            return
         self.refuse(reason)
         # A choice made meanwhile is opened; the one that failed is not
         # tried again by itself.
@@ -1691,6 +2244,1000 @@ class SliceWindow(QMainWindow):
                                     key=lambda s: abs(s - mm))
         self.view.set_step_line(self, step_chip_text(mm), step_ink(mm))
 
+    # -- the grid ------------------------------------------------------------
+
+    def _measured_corner(self) -> float | None:
+        """The corner angle the cuts gave, when it is not the one set."""
+        found = self._grid
+        measured = getattr(found, "measured_deg", None)
+        if measured is None:
+            return None
+        set_deg = (found.corner_deg if isinstance(found, Grid)
+                   else self.state.grid_corner_deg)
+        return measured if abs(measured - set_deg) >= OFFER_DEG else None
+
+    def _grid_settings(self) -> tuple[float, float, float]:
+        """The microscope's scale, the cuboids' size and the corner set."""
+        self._keep_fields()
+        pixel_map = self._microscope_map()
+        mm_per_px = (pixel_map.mm_per_px if pixel_map is not None
+                     else BENCH_MM_PER_PX)
+        return mm_per_px, self.state.cuboid_mm, self.state.grid_corner_deg
+
+    def _find_grid(self) -> None:
+        """The grid on the frame shown, off the GUI thread: a second or two
+        at 1600 x 1200."""
+        if self._gridding is not None or self.camera is None:
+            return
+        if not self._microscope_shown():
+            self.refuse("Show the microscope first.")
+            return
+        ok, frame = self.camera.read()
+        if not ok or frame is None:
+            self.refuse("No picture from the microscope.")
+            return
+        frame = frame.copy()
+        self._grid_frame = frame
+        self._keep_fields()
+        pixel_map = self._microscope_map()
+        mm_per_px = (pixel_map.mm_per_px if pixel_map is not None
+                     else BENCH_MM_PER_PX)
+        pitch, corner = self.state.cuboid_mm, self.state.grid_corner_deg
+
+        def look():
+            try:
+                return find_grid(frame, pitch, corner, mm_per_px)
+            except GridNotFound as refused:
+                return refused
+
+        worker = Worker(look, background=True, what="finding the grid")
+        worker.finished.connect(self._grid_found)
+        worker.failed.connect(self._grid_failed)
+        self._gridding = worker
+        self.grid_line.setText("Looking for the grid…")
+        self._refresh()
+        worker.start()
+
+    def _grid_found(self, found) -> None:
+        self._gridding = None
+        self._grid = found
+        words = grid_words(found)
+        if isinstance(found, Grid) and found.cells:
+            words += self._name_cells(found)
+        else:
+            self._names = {}
+        if self._names and self._grid_frame is not None:
+            self._known = (found, self._grid_frame)
+        self.grid_line.setText(words)
+        self._refresh()
+
+    def _grid_failed(self, reason: str) -> None:
+        self._gridding = None
+        self._grid = None
+        self.grid_line.setText("")
+        self.refuse(reason)
+        self._refresh()
+
+    def _use_corner(self) -> None:
+        measured = self._measured_corner()
+        if measured is None:
+            return
+        self.corner_field.setValue(measured)
+        self._keep_fields()
+        self.rig._save()
+        self._find_grid()
+
+    def _clear_grid(self) -> None:
+        self._grid = None
+        self._names = {}
+        self.grid_line.setText("")
+        self._refresh()
+
+    # -- the overview --------------------------------------------------------
+
+    def _upper_mm_per_px(self, width: int) -> float:
+        """The upper camera's scale at the slice: from the match when there
+        is one, else the bench's for its mode."""
+        match = self.state.overview_match
+        if match is not None:
+            pixel_map = self._microscope_map()
+            micro = (pixel_map.mm_per_px if pixel_map is not None
+                     else BENCH_MM_PER_PX)
+            return micro / match.scale
+        return UPPER_MM_PER_PX * 2592 / width
+
+    def _save_overview_pose(self) -> None:
+        self._keep_fields()
+        self._run(self.rig.save_overview_pose, "saving the overview position")
+
+    def _at_overview_pose(self) -> bool:
+        pose, here = self.state.overview_pose, self._pose
+        return (pose is not None and here is not None and
+                max(abs(a - b) for a, b in zip(pose, here)) <= OVERVIEW_AT_MM)
+
+    def _reference_image(self) -> np.ndarray | None:
+        """The slice's first overview, read from its file once."""
+        held = self.state.slice_overview
+        if held is None:
+            return None
+        if self._reference is None:
+            image = cv2.imread(held.image)
+            if image is None:
+                return None
+            self._reference = image
+        return self._reference
+
+    def _take_overview(self) -> None:
+        if self._overviewing is not None:
+            return
+        if self.state.slice_overview is not None:
+            self.refuse("This slice has its first overview.")
+            return
+        if self.role != "upper" or self.camera is None:
+            self.refuse("Show the upper camera first.")
+            return
+        if not self._at_overview_pose():
+            self.refuse("Go to the overview position first.")
+            return
+        ok, frame = self.camera.read()
+        if not ok or frame is None:
+            self.refuse("No picture from the upper camera.")
+            return
+        frame = frame.copy()
+        width = frame.shape[1]
+        radius = (self.state.dish_diameter_mm / 2
+                  / self._upper_mm_per_px(width))
+        folder = self._frames_folder()
+        path = folder / f"overview_{datetime.now():%Y%m%d_%H%M%S}.png"
+
+        def look():
+            try:
+                dish = find_dish(frame, radius)
+            except NotFound as refused:
+                return refused
+            folder.mkdir(parents=True, exist_ok=True)
+            ok, data = cv2.imencode(".png", frame)
+            if not ok:
+                raise OSError("the overview could not be encoded")
+            path.write_bytes(data.tobytes())
+            return dish, frame, str(path)
+
+        worker = Worker(look, background=True, what="taking the overview")
+        worker.finished.connect(self._overview_taken)
+        worker.failed.connect(self._overview_failed)
+        self._overviewing = worker
+        self._refresh()
+        worker.start()
+
+    def _overview_taken(self, result) -> None:
+        self._overviewing = None
+        if isinstance(result, NotFound):
+            self.refuse(str(result))
+            self._refresh()
+            return
+        dish, frame, path = result
+        self._keep_slice_names()
+        self.state.slice_overview = SliceOverview(
+            image=path, taken_at=datetime.now().astimezone(),
+            name=self.state.slice_name, before=self.state.slice_before,
+            after=self.state.slice_after,
+            dish_center=dish.center, dish_radius=dish.radius)
+        self._reference = frame
+        self._names = {}
+        self.rig._save()
+        self.tell("First overview of this slice taken.")
+        if self.overview_switch.isChecked():
+            self.view.hold(self._overview_frame())
+        self._refresh()
+
+    def _overview_failed(self, reason: str) -> None:
+        self._overviewing = None
+        self.refuse(reason)
+        self._refresh()
+
+    def _dish_before(self) -> Dish | None:
+        held = self.state.slice_overview
+        return None if held is None else Dish(center=tuple(held.dish_center),
+                                              radius=held.dish_radius)
+
+    def _move(self) -> Moved | None:
+        """The slice's shift since its first overview, as the moves of the
+        dish measured it."""
+        held = self.state.slice_overview
+        return None if held is None else Moved(tuple(held.shift))
+
+    def _shift_mm(self) -> tuple[float, float]:
+        held = self.state.slice_overview
+        if held is None:
+            return (0.0, 0.0)
+        width = (self.state.overview_match.upper_size[0]
+                 if self.state.overview_match is not None else 2592)
+        scale = self._upper_mm_per_px(width)
+        return tuple(float(v) * scale for v in held.shift)
+
+    def _match_microscope(self) -> None:
+        if self._matching is not None:
+            return
+        if not self._microscope_shown() or self.camera is None:
+            self.refuse("Show the microscope first.")
+            return
+        upper = self._reference_image()
+        if upper is None:
+            self.refuse("Take the first overview first.")
+            return
+        ok, frame = self.camera.read()
+        if not ok or frame is None:
+            self.refuse("No picture from the microscope.")
+            return
+        frame = frame.copy()
+        pixel_map = self._microscope_map()
+        micro = (pixel_map.mm_per_px if pixel_map is not None
+                 else BENCH_MM_PER_PX)
+        guess = micro / (UPPER_MM_PER_PX * 2592 / upper.shape[1])
+        mirrored = self.state.overview_mirrored
+
+        def match():
+            try:
+                return register(frame, upper, guess, mirrored=mirrored)
+            except NotFound as refused:
+                return refused
+
+        worker = Worker(match, background=True,
+                        what="matching the microscope")
+        worker.finished.connect(self._matched)
+        worker.failed.connect(self._match_failed)
+        self._matching = worker
+        self.match_line.setText("Matching the microscope… about 15 s.")
+        self._refresh()
+        worker.start()
+
+    def _matched(self, found) -> None:
+        self._matching = None
+        if isinstance(found, NotFound):
+            self.refuse(str(found))
+            self._refresh()
+            return
+        upper = self._reference_image()
+        self.state.overview_match = OverviewMatch(
+            matrix=[list(row) for row in found.matrix], scale=found.scale,
+            turn_deg=found.turn_deg, mirrored=found.mirrored,
+            score=found.score, micro_size=found.micro_size,
+            upper_size=(upper.shape[1], upper.shape[0]),
+            micro_device=cameras.device_of(self.state, "microscope"),
+            upper_device=cameras.device_of(self.state, "upper"),
+            measured_at=datetime.now().astimezone())
+        self.rig._save()
+        self.tell("Microscope matched in the overview.")
+        if not self.overview_switch.isChecked():
+            self.overview_switch.setChecked(True)
+        self._refresh()
+
+    def _match_failed(self, reason: str) -> None:
+        self._matching = None
+        self.refuse(reason)
+        self._refresh()
+
+    def _new_slice(self) -> None:
+        answer = QMessageBox.question(
+            self, "New slice",
+            "Start a new slice? This slice's overview and numbering are "
+            "forgotten.")
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.state.slice_overview = None
+        self._reference = None
+        self._names = {}
+        self._chosen_cell = None
+        # The next in the stack, by default: this one before it.
+        state = self.state
+        state.slice_before, state.slice_after = state.slice_name, ""
+        state.slice_name = next_name(state.slice_name)
+        for key, field in self.slice_fields.items():
+            field.setText(getattr(state, key))
+        self.rig._save()
+        self.overview_switch.setChecked(False)
+        self._refresh()
+
+    def _keep_slice_names(self) -> None:
+        """The slice's name and neighbors as typed; into its overview too
+        once it has one."""
+        state = self.state
+        for key, field in self.slice_fields.items():
+            setattr(state, key, field.text().strip())
+        held = state.slice_overview
+        if held is not None:
+            held.name, held.before, held.after = (
+                state.slice_name, state.slice_before, state.slice_after)
+        self.rig._save()
+
+    def _overview_toggled(self, on: bool) -> None:
+        if on:
+            image = self._overview_frame()
+            if image is None:
+                self.refuse("Take the first overview first.")
+                self.overview_switch.setChecked(False)
+                return
+            self.view.hold(image)
+        else:
+            self.view.resume()
+        self._refresh()
+
+    def _overview_frame(self) -> np.ndarray | None:
+        """The first overview: what the slice's names are measured on."""
+        image = self._reference_image()
+        return None if image is None else image.copy()
+
+    def _overview_marks(self) -> list:
+        """On the first overview: the dish's rim, where the microscope looks
+        now, and its grid's cells by the slice's names."""
+        before = self._dish_before()
+        if before is None:
+            return []
+        marks = [overlays.Circle(center=(round(before.center[0]),
+                                         round(before.center[1])),
+                                 radius=round(before.radius),
+                                 color=RIM_COLOR, thickness=2)]
+        match = self.state.overview_match
+        if match is None:
+            return marks
+        registration = registration_of(match)
+        move = self._move()
+        field = registration.field()
+        if move is not None:
+            field = move.back(field)
+        marks.append(overlays.Polyline(points=np.rint(field).astype(np.int32),
+                                       closed=True, color=FIELD_COLOR,
+                                       thickness=2))
+        if isinstance(self._grid, Grid) and self._names:
+            for cell in self._grid.cells:
+                corners = registration.to_upper(cell.corners)
+                if move is not None:
+                    corners = move.back(corners)
+                marks.append(overlays.Polyline(
+                    points=np.rint(corners).astype(np.int32), closed=True,
+                    color=GRID_COLOR, thickness=1))
+        return marks
+
+    def _name_cells(self, found: Grid) -> str:
+        """The cells of a grid named on the slice's lattice, the lattice
+        set by the first grid after the match. Returns words to add."""
+        held, match = self.state.slice_overview, self.state.overview_match
+        self._names = {}
+        if held is None or match is None:
+            return ""
+        if tuple(match.micro_size) != (self._size()):
+            return ""
+        if self._must_calibrate:
+            return " · the dish may have moved: Dish calibration first"
+        registration = registration_of(match)
+        lattice = lattice_of(held)
+        try:
+            if lattice is None:
+                lattice = Lattice.from_grid(found, registration, self._move(),
+                                            middle=held.dish_center)
+                held.lattice = (lattice.origin, lattice.col_step,
+                                lattice.row_step)
+                self.rig._save()
+                self._turn = 0.0
+            else:
+                self._turn = lattice.turn_of(found, registration)
+        except NotFound:
+            return ""
+        named = lattice.name(found, registration, self._move())
+        self._names = {cell.name: name for cell, name, _ in named}
+        unsure = max(off for _, _, off in named) > UNSURE_CELLS
+        first = self._names.get("R1C1", "")
+        words = f" · top left {first} of the slice"
+        if abs(self._turn) >= TURNED_DEG:
+            words += f" · dish turned {self._turn:+.1f}°: turn it back"
+        if unsure:
+            words += " · numbering unsure: move the dish again"
+        return words
+
+    # -- moving the dish -----------------------------------------------------
+
+    def _start_move(self) -> None:
+        """Move dish: the grid found here drawn where it is, the dish moved
+        by hand along it."""
+        held, match = self.state.slice_overview, self.state.overview_match
+        if self._moving is not None:
+            return
+        if not self._microscope_shown() or self.camera is None:
+            self.refuse("Show the microscope first.")
+            return
+        if held is None or match is None or held.lattice is None:
+            self.refuse("Match the microscope and find the first grid first.")
+            return
+        if self._must_calibrate:
+            if self._manual_from is None:
+                self.refuse("Find the grid here first.")
+                return
+        elif not isinstance(self._grid, Grid) or not self._names:
+            self.refuse("Find the grid here first.")
+            return
+        if self.state.overview_pose is None:
+            self.refuse("Save the overview position first.")
+            return
+        problem = self.rig.overview_refusal(self.state.overview_pose[2])
+        if problem:
+            self.refuse(problem)
+            return
+        # The tool out of the dish before a hand moves it; the picture
+        # before taken once it is up, the tool out of focus in both.
+        self._moving = "rise"
+        self._move_turn = None
+        self._move_seen = False
+        self.move_line.setText("Raising the tool…")
+        self.overview_switch.setChecked(False)
+        self.step = "dish"
+        self.side.setCurrentWidget(self.move_page)
+        if not self._run(self.rig.clear_of_dish, "raising the tool",
+                         then=lambda _r: QTimer.singleShot(
+                             SETTLE_MS, self._raised_for_move)):
+            self._end_move()
+            return
+        self._refresh()
+
+    def _raised_for_move(self) -> None:
+        if self._moving != "rise":
+            return
+        if not self._microscope_shown() or self.camera is None:
+            self._end_move()
+            self.refuse("Show the microscope first.")
+            return
+        if self._must_calibrate:
+            # The picture changed in Manual: the one it was entered with.
+            self._before = self._manual_from
+        else:
+            ok, frame = self.camera.read()
+            if not ok or frame is None:
+                self._end_move()
+                self.refuse("No picture from the microscope.")
+                return
+            self._before = (self._grid, frame.copy())
+        self._moving = "move"
+        self.move_line.setText("")
+        self._move_timer.start()
+        self._refresh()
+
+    def _cancel_move(self) -> None:
+        if self._moving != "move":
+            return
+        self._end_move()
+        self.tell("Moving canceled. Nothing measured.")
+
+    def _end_move(self) -> None:
+        self._move_timer.stop()
+        self._moving = None
+        self._before = None
+        self._move_rim = None
+        self._move_due = False
+        self.step = "picking"
+        self.side.setCurrentWidget(self.pages["picking"])
+        self._refresh()
+
+    def _look_while_moving(self) -> None:
+        """The cuts' angle against the grid before, off the GUI thread."""
+        if (self._moving != "move" or self._move_look is not None
+                or self.camera is None or not self._microscope_shown()):
+            return
+        ok, frame = self.camera.read()
+        if not ok or frame is None:
+            return
+        mm_per_px, pitch, corner = self._grid_settings()
+
+        def look():
+            try:
+                return find_grid(frame, pitch, corner, mm_per_px)
+            except GridNotFound:
+                return None
+
+        worker = Worker(look, background=True, what="looking at the cuts")
+        worker.finished.connect(self._looked_while_moving)
+        worker.failed.connect(self._looked_while_moving)
+        self._move_look = worker
+        worker.start()
+
+    def _looked_while_moving(self, found) -> None:
+        self._move_look = None
+        if self._moving != "move" or self._before is None:
+            return
+        self._move_seen = True
+        self._move_turn = (grid_turn(self._before[0], found)
+                           if isinstance(found, Grid) else None)
+        self._refresh()
+
+    def _turned_too_far(self) -> bool:
+        return (self._move_turn is not None
+                and abs(self._move_turn) >= TURNED_DEG)
+
+    def _finish_move(self) -> None:
+        """Finish moving: the upper camera over the dish, its rim, then the
+        microscope's grid, each by itself."""
+        if self._moving != "move" or self._turned_too_far():
+            return
+        self._move_timer.stop()
+        self._moving = "upper"
+        self.move_line.setText("Going to the overview position…")
+        if not self._run(self.rig.to_overview_pose,
+                         "going to the overview position",
+                         then=lambda _result: self._at_overview()):
+            self._moving = "move"
+            self._move_timer.start()
+        self._refresh()
+
+    def _at_overview(self) -> None:
+        if self._moving != "upper":
+            return
+        self.move_line.setText("Measuring the shift…")
+        if self.shown != "upper":
+            self._show_role("upper")
+        self._move_on()
+
+    def _move_on(self) -> None:
+        """The next automatic step of a move, once its camera is open and
+        has settled."""
+        if self._move_due or self._opening is not None or self.camera is None:
+            return
+        if self._moving == "upper" and self.role == "upper" \
+                and self._worker is None:
+            self._move_due = True
+            QTimer.singleShot(SETTLE_MS, self._rim_after_move)
+        elif self._moving == "micro" and self._microscope_shown():
+            self._move_due = True
+            QTimer.singleShot(SETTLE_MS, self._grid_after_move)
+
+    def _move_failed(self, reason: str) -> None:
+        """A step of the move failed: back to moving, the reason said."""
+        self._move_work = None
+        self._move_due = False
+        self._moving = "move"
+        self._move_rim = None
+        self.move_line.setText(reason)
+        self.refuse(reason)
+        if self.shown != "microscope":
+            self._show_role("microscope")
+        self._move_timer.start()
+        self._refresh()
+
+    def _rim_after_move(self) -> None:
+        self._move_due = False
+        if self._moving != "upper" or self.role != "upper" \
+                or self.camera is None:
+            return
+        ok, frame = self.camera.read()
+        if not ok or frame is None:
+            self._move_failed("No picture from the upper camera.")
+            return
+        frame = frame.copy()
+        radius = (self.state.dish_diameter_mm / 2
+                  / self._upper_mm_per_px(frame.shape[1]))
+        folder = self._frames_folder()
+        path = folder / f"overview_{datetime.now():%Y%m%d_%H%M%S}.png"
+
+        def look():
+            try:
+                dish = find_dish(frame, radius)
+            except NotFound as refused:
+                return refused
+            folder.mkdir(parents=True, exist_ok=True)
+            ok, data = cv2.imencode(".png", frame)
+            if ok:
+                path.write_bytes(data.tobytes())
+            return dish
+
+        worker = Worker(look, background=True, what="finding the dish")
+        worker.finished.connect(self._rim_found)
+        worker.failed.connect(self._move_failed)
+        self._move_work = worker
+        worker.start()
+
+    def _rim_found(self, found) -> None:
+        self._move_work = None
+        if self._moving != "upper":
+            return
+        if isinstance(found, NotFound):
+            self._move_failed(str(found))
+            return
+        self._move_rim = found
+        self._moving = "micro"
+        self.move_line.setText("Finding the grid…")
+        self._show_role("microscope")
+        self._move_on()
+        self._refresh()
+
+    def _grid_after_move(self) -> None:
+        """The shift: the rim's, then the picture before found near it in
+        the one now; the grid now named by it."""
+        self._move_due = False
+        held, match = self.state.slice_overview, self.state.overview_match
+        if (self._moving != "micro" or self.camera is None
+                or held is None or match is None or self._before is None):
+            return
+        ok, frame = self.camera.read()
+        if not ok or frame is None:
+            self._move_failed("No picture from the microscope.")
+            return
+        after = frame.copy()
+        before = self._before[1]
+        registration = registration_of(match)
+        last_rim = held.rim_center or held.dish_center
+        rim_shift = (np.subtract(self._move_rim.center, last_rim)
+                     / self.state.rim_to_slice)
+        guess = micro_shift(registration, rim_shift)
+        mm_per_px, pitch, corner = self._grid_settings()
+        search = OVERLAP_SEARCH_MM / mm_per_px
+
+        def look():
+            try:
+                overlap = match_overlap(before, after, guess, search)
+                shift, why = np.asarray(overlap.shift), ""
+            except NotFound as refused:
+                shift, why = guess, str(refused)
+            try:
+                found = find_grid(after, pitch, corner, mm_per_px)
+            except GridNotFound as refused:
+                found = refused
+            return shift, why, found, after
+
+        worker = Worker(look, background=True, what="finding the grid")
+        worker.finished.connect(self._moved)
+        worker.failed.connect(self._move_failed)
+        self._move_work = worker
+        worker.start()
+
+    def _moved(self, result) -> None:
+        self._move_work = None
+        held, match = self.state.slice_overview, self.state.overview_match
+        if self._moving != "micro" or held is None or match is None:
+            return
+        shift, why, found, after = result
+        moved = upper_shift(registration_of(match), shift)
+        held.shift = tuple(float(v) for v in np.add(held.shift, moved))
+        held.rim_center = tuple(float(v) for v in self._move_rim.center)
+        held.moves += 1
+        self.rig._save()
+        mm = np.asarray(shift) * self._grid_settings()[0]
+        words = moved_words(mm)
+        words = (f"{words[:-1]}, from the rim only: {why[0].lower()}{why[1:]}"
+                 if why else words)
+        self._end_move()
+        self._must_calibrate = False
+        self._manual_from = None
+        self._grid = found
+        self._grid_frame = after
+        line = grid_words(found)
+        if isinstance(found, Grid) and found.cells:
+            line += self._name_cells(found)
+        else:
+            self._names = {}
+        if self._names:
+            self._known = (found, after)
+        self.grid_line.setText(line)
+        self.tell(words)
+        self._refresh()
+
+    # -- picking ---------------------------------------------------------------
+
+    def _blades_mounted_otherwise(self) -> bool:
+        """The blades the last Calibrate measured, on the grid shown, not
+        pointing left and up as the tool is always mounted."""
+        state = self.state
+        if (not isinstance(self._grid, Grid) or not self._grid.cells
+                or state.blade_across_px is None or state.blade_up_px is None):
+            return False
+        return picking.Blades.on(self._grid, state.blade_across_px,
+                                 state.blade_up_px) != picking.LEFT_UP
+
+    def _choice(self) -> picking.Choice | None:
+        """The cuboid next by the rules, or why none; None while there is
+        nothing to choose from (no names here)."""
+        held = self.state.slice_overview
+        if (held is None or not isinstance(self._grid, Grid)
+                or not self._names or self._must_calibrate):
+            return None
+        return picking.choose(self._grid, self._names, self._size(),
+                              picked=held.picked, skipped=held.skipped,
+                              last=held.picked[-1] if held.picked else None)
+
+    def _next_target(self) -> picking.Ranked | None:
+        """The cuboid chosen in Continue while it is still there, else the
+        rules' choice."""
+        held = self.state.slice_overview
+        chosen = self._chosen_cell
+        if chosen is not None and held is not None \
+                and chosen not in held.picked and chosen not in held.skipped:
+            for cell in self._grid.cells if isinstance(self._grid, Grid) \
+                    else ():
+                if self._names.get(cell.name) == chosen:
+                    there = {picking.row_col(n) for n in self._names.values()
+                             if n not in held.picked and n not in held.skipped}
+                    sides = picking.touching(picking.row_col(chosen), there)
+                    return picking.Ranked(cell, chosen,
+                                          -1 if sides is None else sides)
+        choice = self._choice()
+        return None if choice is None else choice.target
+
+    def _skip_target(self) -> None:
+        target = self._next_target()
+        if target is None:
+            return
+        self.state.slice_overview.skipped.append(target.name)
+        if self._chosen_cell == target.name:
+            self._chosen_cell = None
+        self.rig._save()
+        self.tell(f"{target.name} skipped.")
+        self._refresh()
+
+    def _mark_empty(self, u: float, v: float) -> None:
+        """Mark empty: the cell clicked counted as no cuboid, or again as
+        one."""
+        held = self.state.slice_overview
+        if held is None or not isinstance(self._grid, Grid):
+            return
+        point = np.array((u, v), np.float32)
+        for cell in self._grid.cells:
+            name = self._names.get(cell.name)
+            outline = np.asarray(cell.corners, np.float32)
+            if name and cv2.pointPolygonTest(outline, tuple(point),
+                                             False) >= 0:
+                if name in held.skipped:
+                    held.skipped.remove(name)
+                    self.tell(f"{name}: a cuboid.")
+                else:
+                    held.skipped.append(name)
+                    self.tell(f"{name}: empty.")
+                self.rig._save()
+                self._refresh()
+                return
+
+    def _continue_picking(self) -> None:
+        """Continue: which well the cuboids go on into, asked now."""
+        if self._must_calibrate:
+            self.refuse("The dish may have moved. Dish calibration first.")
+            return
+        chosen = self._chosen_plate()
+        if chosen is None:
+            self.refuse("Put a plate on the deck first.")
+            return
+        slot, _labware_id, definition = chosen
+        placed = self.rig.placement(int(slot), definition)
+        wells = list(definition.wells)
+        start = (placed.next_well if not placed.full
+                 and placed.next_well in wells else wells[0])
+        held = self.state.slice_overview
+        gone = set(held.picked) | set(held.skipped) if held else set()
+        cells = sorted((name for name in self._names.values()
+                        if name not in gone), key=picking.row_col)
+        if not cells:
+            self.refuse("Find the grid here first.")
+            return
+        target = self._next_target()
+        dialog = _ContinueDialog(cells, target.name if target else None,
+                                 wells, start, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        cell, well = dialog.choice()
+        self._chosen_cell = cell
+        self.rig.start_from(int(slot), definition, well)
+        self.wells.choose(slot, well)
+        self.tell(f"Next {cell} into {well}. Picking itself is not built "
+                  "yet.")
+        self._refresh()
+
+    def _enter_manual(self) -> None:
+        """Manual, from Picking paused: the microscope's picture kept, to
+        be looked at again on the way back."""
+        frame = None
+        if self._microscope_shown() and self.camera is not None:
+            ok, read = self.camera.read()
+            frame = read.copy() if ok and read is not None else None
+        if not self._must_calibrate:
+            grid = self._grid if isinstance(self._grid, Grid) else None
+            self._manual_from = (
+                (grid, frame) if grid is not None and frame is not None
+                else self._known)
+        self._show_step("manual")
+
+    def _leave_manual(self) -> None:
+        """Back to Picking; the picture looked at again once the microscope
+        is shown."""
+        self._manual_check_due = True
+        self._show_step("picking", force=True)
+        if self.shown != "microscope":
+            self._show_role("microscope")
+        self._check_after_manual()
+
+    def _check_after_manual(self) -> None:
+        if (not self._manual_check_due or self._manual_check is not None
+                or self._opening is not None or self.camera is None
+                or not self._microscope_shown()):
+            return
+        self._manual_check_due = False
+        before = self._manual_from
+        if before is None or self._must_calibrate:
+            self._must_calibrate = True
+            self._refresh()
+            return
+        ok, frame = self.camera.read()
+        if not ok or frame is None:
+            self._must_calibrate = True
+            self._refresh()
+            return
+        now = frame.copy()
+        mm_per_px = self._grid_settings()[0]
+        search = OVERLAP_SEARCH_MM / mm_per_px
+
+        def look():
+            try:
+                overlap = match_overlap(before[1], now, (0.0, 0.0), search)
+            except NotFound:
+                return False
+            return math.hypot(*overlap.shift) <= MANUAL_MOVED_PX
+
+        worker = Worker(look, background=True, what="checking the picture")
+        worker.finished.connect(self._manual_checked)
+        worker.failed.connect(lambda _reason: self._manual_checked(False))
+        self._manual_check = worker
+        self._refresh()
+        worker.start()
+
+    def _manual_checked(self, still: bool) -> None:
+        self._manual_check = None
+        if still:
+            self._manual_from = None
+        else:
+            self._must_calibrate = True
+            self._names = {}
+            self.tell("The picture changed. Dish calibration first.")
+        self._refresh()
+
+    def _left_in_middle(self) -> int:
+        held = self.state.slice_overview
+        if held is None or not isinstance(self._grid, Grid):
+            return 0
+        gone = set(held.picked) | set(held.skipped)
+        return sum(1 for cell in self._grid.cells
+                   if self._names.get(cell.name) not in (None, *gone)
+                   and picking.in_area(cell, self._size()))
+
+    def _show_picking(self, free: bool) -> None:
+        held = self.state.slice_overview
+        if self._manual_check is not None:
+            words = "Checking the picture…"
+        elif self._must_calibrate:
+            words = "The dish may have moved. Dish calibration first."
+        elif not self._names:
+            words = "Paused. Find the grid here."
+        else:
+            words = "Paused."
+        self.picking_line.setText(words)
+        choice = self._choice()
+        target = self._next_target()
+        left = self._left_in_middle()
+        if not self._names or self._must_calibrate:
+            self.target_line.setText("")
+        elif self._blades_mounted_otherwise():
+            self.target_line.setText("The blades do not point left and up. "
+                                     "Check the tool.")
+        elif target is not None:
+            sides = ("chosen" if target.touching < 0 else
+                     f"{target.touching} side"
+                     f"{'' if target.touching == 1 else 's'} touching")
+            self.target_line.setText(f"Next: {target.name} · {sides} · "
+                                     f"{left} left in the middle")
+        elif not left:
+            self.target_line.setText("The middle is done. Dish calibration "
+                                     "next.")
+        else:
+            self.target_line.setText(
+                f"{choice.why} Choose the next in Continue."
+                if choice is not None else "")
+        chosen = self.wells.chosen()
+        if chosen is None:
+            self.place_line.setText("No plate on the deck.")
+        else:
+            slot, definition = chosen[0], chosen[2]
+            placed = self.rig.placement(int(slot), definition)
+            self.place_line.setText(
+                f"Plate in slot {slot} · full" if placed.full else
+                f"Plate in slot {slot} · next well {placed.next_well}")
+        checking = self._manual_check is not None
+        self.find_here.setEnabled(self._microscope_shown()
+                                  and self._gridding is None
+                                  and not self._must_calibrate)
+        self.skip_button.setEnabled(target is not None)
+        self.plate_cal_button.setEnabled(not checking)
+        self.dish_cal_button.setEnabled(
+            free and not checking and self._moving is None
+            and self._microscope_shown()
+            and (bool(self._names) or self._must_calibrate))
+        self.manual_button.setEnabled(not checking)
+        self.continue_button.setText("Continue" if held is not None
+                                     and (held.picked or held.skipped)
+                                     else "Start")
+        self.continue_button.setEnabled(
+            not checking and not self._must_calibrate
+            and chosen is not None)
+        self.plate_back.setEnabled(self._numbered())
+
+    def _picking_marks(self) -> list:
+        """The cells marked empty crossed, and the cuboid next ringed."""
+        marks = []
+        held = self.state.slice_overview
+        if held is not None and isinstance(self._grid, Grid):
+            skipped = set(held.skipped)
+            for cell in self._grid.cells:
+                if self._names.get(cell.name) in skipped:
+                    c = np.rint(cell.corners).astype(np.int32)
+                    for ends in (c[[0, 2]], c[[1, 3]]):
+                        marks.append(overlays.Polyline(
+                            points=ends, closed=False, color=PICK_COLOR))
+        target = self._next_target()
+        if target is not None:
+            marks.append(overlays.Polyline(
+                points=np.rint(target.cell.corners).astype(np.int32),
+                closed=True, color=TARGET_COLOR, thickness=4))
+        return marks
+
+    def _show_move_page(self, free: bool) -> None:
+        phase = ("rise", "move", "upper", "micro").index(self._moving) - 1
+        for n, line in enumerate(self.move_step_lines):
+            line.setEnabled(n == phase)
+        if self._moving == "move":
+            turn = self._move_turn
+            if turn is not None:
+                words = f"Cuts at {turn:+.1f}° to the grid."
+                if self._turned_too_far():
+                    words = f"Cuts at {turn:+.1f}°: turn the dish back."
+                self.move_line.setText(words)
+            elif self._move_seen:
+                self.move_line.setText("Cuts not seen.")
+        self.finish_move.setEnabled(self._moving == "move" and free
+                                    and not self._turned_too_far())
+        self.cancel_move.setEnabled(self._moving == "move")
+
+    def _show_overview_card(self, free: bool) -> None:
+        state = self.state
+        pose = state.overview_pose
+        floor = f"tool's end from Z {self.rig.overview_floor():.1f}"
+        self.overview_pose_line.setText(
+            f"Overview position: not saved · {floor}" if pose is None else
+            "Overview position: X {:.2f}  Y {:.2f}  Z {:.2f}".format(*pose)
+            + f" · {floor}")
+        self.overview_save.setEnabled(free)
+        self.overview_go.setEnabled(free and pose is not None)
+        match = state.overview_match
+        if self._matching is None:
+            if match is None:
+                self.match_line.setText("Microscope not matched.")
+            else:
+                when = match.measured_at
+                date = when.astimezone().strftime("%d %b") if when else "?"
+                self.match_line.setText(
+                    f"Microscope matched {date} · turned "
+                    f"{match.turn_deg:+.1f}° · scale {match.scale:.3f}")
+        held = state.slice_overview
+        if self._overviewing is not None:
+            self.slice_line.setText("Taking the overview…")
+        elif held is None:
+            self.slice_line.setText("No overview of this slice.")
+        else:
+            words = (f"First overview {held.taken_at.astimezone():%H:%M}"
+                     f" · {'numbered' if held.lattice else 'not numbered'}")
+            if held.moves:
+                words += f" · moved {held.moves}×"
+            self.slice_line.setText(words)
+        self.take_overview.setEnabled(
+            self._overviewing is None and self.role == "upper"
+            and self.camera is not None and pose is not None
+            and held is None)
+        self.match_button.setEnabled(
+            self._matching is None and self._microscope_shown()
+            and held is not None)
+        self.overview_switch.setEnabled(held is not None)
+        self.new_slice_button.setEnabled(held is not None)
+
     # -- what is shown -------------------------------------------------------
 
     def _map_line(self) -> str:
@@ -1704,6 +3251,14 @@ class SliceWindow(QMainWindow):
         return line if z is None else f"{line} · Z {z:.2f}"
 
     def _show_marks(self, pixel_map) -> None:
+        if self.overview_switch.isChecked():
+            self.view.set_overlay_items(self._overview_marks())
+            return
+        if self._moving == "move" and self._microscope_shown():
+            # Only the grid before: the cuts kept along it by hand.
+            self.view.set_overlay_items(
+                grid_marks(self._before[0], color=BEFORE_COLOR))
+            return
         marks = []
         if pixel_map is not None and self._pose is not None:
             u, v = pixel_map.pixel(*self._pose[:2])
@@ -1715,6 +3270,14 @@ class SliceWindow(QMainWindow):
                                          color=(0, 0, 255), fill=True))
         if self._aligning():
             marks.extend(alignment_marks(self._size(), self._found))
+        if self._microscope_shown():
+            held = self.state.slice_overview
+            if held is not None and held.lattice is not None:
+                marks.extend(pick_marks(self._size()))
+            marks.extend(grid_marks(self._grid if isinstance(self._grid, Grid)
+                                    else None, self._names))
+            if self.step == "picking":
+                marks.extend(self._picking_marks())
         self.view.set_overlay_items(marks)
 
     # -- aligning the blade by hand ------------------------------------------
@@ -1882,6 +3445,15 @@ class SliceWindow(QMainWindow):
         self.needle_button.setEnabled(free and self._microscope_shown()
                                       and mapped and bool(rig.tip.attached))
         self.align_switch.setEnabled(self._microscope_shown())
+        self.find_grid_button.setEnabled(self._microscope_shown()
+                                         and self._gridding is None)
+        self.use_corner_button.setEnabled(self._gridding is None and
+                                          self._measured_corner() is not None)
+        self.clear_grid_button.setEnabled(self._grid is not None)
+        self._show_picking(free)
+        if self._moving is not None:
+            self._show_move_page(free)
+        self._show_overview_card(free)
 
         self.tip_line.setText(
             "" if not rig.ready else
@@ -1926,9 +3498,12 @@ class SliceWindow(QMainWindow):
         self._monitor.stop()
         self._align_timer.stop()
         self._align_limit.stop()
+        self._move_timer.stop()
         self._finder.shutdown(wait=False, cancel_futures=True)
         for worker in (self._looking, self._reading, self._opening,
-                       self._lighting):
+                       self._lighting, self._gridding, self._overviewing,
+                       self._matching, self._move_look, self._move_work,
+                       self._manual_check):
             if worker is not None:
                 worker.wait(3000)
         if self.camera is not None:

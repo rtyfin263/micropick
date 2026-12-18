@@ -23,19 +23,29 @@ from ..config.labware import LabwareError, resolve_definition
 from ..config.schema import DeckModule
 from ..hardware import labware, robot_clock, tips
 from ..hardware.camera import CameraManager
-from ..hardware.protocols import (lights_on, prepare_to_aspirate, require_ok,
-                                  set_lights, xyz)
+from ..hardware.protocols import (
+    lights_on,
+    prepare_to_aspirate,
+    require_ok,
+    set_lights,
+    xyz,
+)
 from ..hardware.robot_lease import RobotLease
 from ..workflows import manual as moves
 from ..workflows.jog import JogController, Reached
 from ..workflows.motion import Motion
-from . import (calibration, deck, focus, limits, manual_tip, plate, surface,
-               tool)
+from . import calibration, deck, focus, limits, manual_tip, plate, surface, tool
 from .calibration import CalibrationRefused, PixelToRobot
 from .store import Placement, SliceState, save_state
 
-__all__ = ["Mirrored", "Rig", "SliceRefused", "Tip", "RESOLUTION",
-           "open_microscope"]
+__all__ = [
+    "RESOLUTION",
+    "Mirrored",
+    "Rig",
+    "SliceRefused",
+    "Tip",
+    "open_microscope",
+]
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +65,12 @@ FOCUS_SETTLE_S = 0.3
 # The blades' angle changed this much since the last calibration: said.
 BLADE_TURN_DEG = 1.0
 FRAMES_AFTER_SETTLING = 2
+# The upper camera counts as at the overview pose this near it; a pose
+# saved farther from the old one loses the microscope's match.
+OVERVIEW_AT_MM = 0.05
+# The tool's end kept this far over the dish's top (the microscope's surface
+# and the dish's height) at the overview pose: the tool stays on throughout.
+DISH_CLEARANCE_MM = 5.0
 
 
 class SliceRefused(RuntimeError):
@@ -651,6 +667,56 @@ class Rig:
         self._save()
         return Reached(pose, "Sample position saved.")
 
+    def overview_floor(self) -> float:
+        """The lowest the tool's end goes at the overview pose: the dish's
+        top and `DISH_CLEARANCE_MM`."""
+        return (self.state.microscope_surface_mm + self.state.dish_height_mm
+                + DISH_CLEARANCE_MM)
+
+    def overview_refusal(self, z: float) -> str:
+        """Why the tool is not to stand at `z` over the dish, or "". The
+        robot must know the tool is on: else its Z is the nozzle's, the
+        tool hanging under it."""
+        if self.tip.attached is not True:
+            return "Tell the robot the tool is on first (Manual tip on)."
+        floor = self.overview_floor()
+        if z < floor - 1e-6:
+            return (f"Too low over the dish: Z {z:.1f} is under {floor:.1f}, "
+                    f"its top and {DISH_CLEARANCE_MM:g} mm.")
+        return ""
+
+    def clear_of_dish(self) -> Reached:
+        """The tool straight up out of the dish, slowly first, before the
+        dish is moved by hand."""
+        reached = self.motion.rise(slowly=True)
+        return Reached(tuple(float(v) for v in reached), "Tool raised.")
+
+    def save_overview_pose(self) -> Reached:
+        """Where the upper camera sees the whole dish on the microscope
+        (`overview`): the pose now, the tool clear of the dish. A new pose
+        loses the match."""
+        pose = tuple(float(v) for v in self.pose())
+        problem = self.overview_refusal(pose[2])
+        if problem:
+            raise SliceRefused(problem)
+        old = self.state.overview_pose
+        if old is not None and max(abs(a - b) for a, b in zip(old, pose))                 > OVERVIEW_AT_MM:
+            self.state.overview_match = None
+        self.state.overview_pose = pose
+        self._save()
+        return Reached(pose, "Overview position saved.")
+
+    def to_overview_pose(self) -> Reached:
+        pose = self.state.overview_pose
+        if pose is None:
+            raise SliceRefused("Save the overview position first.")
+        problem = self.overview_refusal(pose[2])
+        if problem:
+            raise SliceRefused(problem)
+        self._checked(pose)
+        return Reached(tuple(self.motion.tip_to(pose[:2], pose[2])),
+                       "At the overview position.")
+
     def to_well(self, labware_id: str, well: str, offset) -> Reached:
         self.motion.to_well(labware_id, well, "top", offset)
         return self._reached(f"Over {well}.")
@@ -746,6 +812,15 @@ class Rig:
             raise SliceRefused(f"{next_well} is not a well of this plate.")
         self.state.placements[str(slot)] = Placement(
             load_name=definition.load_name, next_well=next_well)
+        self._save()
+
+    def start_from(self, slot: int, definition, well: str) -> None:
+        """The next cuboid into `well`, the alignment kept. Moves nothing."""
+        if well not in definition.wells:
+            raise SliceRefused(f"{well} is not a well of this plate.")
+        held = self.placement(slot, definition)
+        held.next_well = well
+        held.full = False
         self._save()
 
     def well_filled(self, slot: int, definition, well: str) -> str:

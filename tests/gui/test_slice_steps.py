@@ -357,6 +357,7 @@ def test_a_surface_is_touched_stage_by_stage(app, connected, monkeypatch):
 
 def test_the_holder_gives_the_well_offset(app, connected):
     window = connected
+    window.rig.register_manual_tip(51.83)          # Plate wants the tool on
     assert window.holder_line.text() == "Holder: not measured."
     assert not window.use_holder.isEnabled()
     state = window.state
@@ -420,3 +421,329 @@ def test_a_plate_is_aligned_then_filled_and_put_back(app, connected,
     assert window.align_line.text() == (
         "Not aligned: center the holder over A1 and H12. · next well B1")
     assert not window.well_button.isEnabled()
+
+
+def _show_frame(monkeypatch, window, frame):
+    """The microscope gives `frame` from now on."""
+    monkeypatch.setattr(window.camera, "read", lambda: (True, frame.copy()))
+
+
+def test_a_grid_is_found_drawn_and_its_corner_offered(app, connected,
+                                                      monkeypatch):
+    import sys
+    from pathlib import Path
+
+    from micropick.slices.window import grid_words
+    from micropick.viz import overlays
+
+    sys.path.insert(0, str(Path(__file__).parents[1] / "slices"))
+    from test_grid import chopped
+
+    window = connected
+    window.rig.register_manual_tip(51.83)          # Slice wants the tool on
+    assert window._microscope_shown()
+    # The tool alone in the picture: no grid.
+    window._find_grid()
+    _until(app, lambda: window._gridding is None, timeout=30.0)
+    assert window.grid_line.text() == "No grid found."
+    assert not window.use_corner_button.isEnabled()
+
+    # A slice cut 86 degrees across, the corner set at 90: said, offered.
+    frame, _ = chopped(rows_deg=1.0, corner_deg=86.0, seed=5)
+    _show_frame(monkeypatch, window, frame)
+    window._find_grid()
+    assert not window.find_grid_button.isEnabled()
+    _until(app, lambda: window._gridding is None, timeout=30.0)
+    assert "86" in window.grid_line.text()
+    assert window.use_corner_button.isEnabled()
+
+    window.use_corner_button.click()
+    assert window.state.grid_corner_deg == pytest.approx(86.0, abs=0.5)
+    _until(app, lambda: window._gridding is None, timeout=30.0)
+    assert window.grid_line.text() == grid_words(window._grid)
+    assert "cuboids" in window.grid_line.text()
+    assert not window.use_corner_button.isEnabled()
+    cells = [item for item in window.view._overlay
+             if isinstance(item, overlays.Polyline) and item.closed
+             and len(item.points) == 4]
+    assert len(cells) == len(window._grid.cells) > 20
+
+    window.clear_grid_button.click()
+    assert window.grid_line.text() == ""
+    assert not [item for item in window.view._overlay
+                if isinstance(item, overlays.Polyline) and item.closed
+                and len(item.points) == 4]
+
+
+def test_the_cuboid_size_is_kept(app, connected):
+    window = connected
+    window.cuboid_size.setCurrentText("0.25")
+    window._keep_fields()
+    assert window.state.cuboid_mm == 0.25
+    window.cuboid_size.setCurrentText("7")       # out of reason: held to 2
+    window._keep_fields()
+    assert window.state.cuboid_mm == 2.0
+
+
+def test_the_overview_names_the_cuboids_over_the_whole_slice(
+        app, connected, monkeypatch):
+    """The first overview, dry; the microscope matched in it; the first
+    grid sets the numbering; the middle picked, Move dish: moved by hand
+    along the grid before, then the rim and the overlap give the shift and
+    the new grid is named on the same numbering."""
+    import sys
+    from pathlib import Path
+
+    import numpy as np
+
+    from micropick.slices import overview as slice_overview
+    from micropick.slices.window import registration_of
+
+    sys.path.insert(0, str(Path(__file__).parents[1] / "slices"))
+    import test_overview as scenes
+
+    window = connected
+    # One quarter turn looked at: the scene's cameras are turned 1.3
+    # degrees, and the test does not wait for all four.
+    real = slice_overview.register
+    monkeypatch.setattr(
+        "micropick.slices.window.register",
+        lambda *a, **k: real(*a, quarter_turns=(0,), **k))
+    _until(app, lambda: window._pose is not None)
+    window.rig.register_manual_tip(51.83)          # the tool on, told
+    x, y, _ = window._pose
+    window.state.overview_pose = (x, y, window.rig.overview_floor() + 1.0)
+    window._refresh()
+    window.overview_go.click()
+    _until(app, lambda: window._worker is None and window._at_overview_pose(),
+           timeout=20.0)
+    dry = scenes.Scene(seed=4)
+    moved = dry.moved(np.array((-2.1, 0.8)))
+
+    # Each camera, opened again, shows what `frames` holds for its role.
+    frames = {}
+    import micropick.slices.window as window_module
+    opened = window_module.open_mock_camera
+
+    def open_camera(role, name, robot):
+        camera = opened(role, name, robot)
+        camera.read = lambda: (True, frames[role].copy())
+        return camera
+
+    monkeypatch.setattr(window_module, "open_mock_camera", open_camera)
+    monkeypatch.setattr(window_module, "SETTLE_MS", 0)
+
+    def show(role, scene=None, micro=None):
+        if scene is not None:
+            upper, frames["microscope"] = scenes._pictures(scene)
+            frames["upper"] = upper
+        if micro is not None:
+            frames["microscope"] = micro
+        if window.camera is not None and window.role == role:
+            window.camera.read = lambda: (True, frames[role].copy())
+        window._show_role(role)
+        _until(app, lambda: window._opening is None and window.role == role,
+               timeout=20.0)
+        window._refresh()
+
+    show("upper", dry)
+    assert window.take_overview.isEnabled()
+    window.take_overview.click()
+    _until(app, lambda: window._overviewing is None, timeout=20.0)
+    held = window.state.slice_overview
+    assert held is not None and Path(held.image).exists()
+    assert "First overview" in window.slice_line.text()
+    assert not window.take_overview.isEnabled()    # the first only
+
+    show("microscope", dry)
+    window.match_button.click()
+    _until(app, lambda: window._matching is None, timeout=60.0)
+    assert window.state.overview_match is not None
+    assert "matched" in window.match_line.text()
+    assert window.overview_switch.isChecked()      # shown once matched
+    window.overview_switch.setChecked(False)
+
+    window._show_step("slice")
+    window._find_grid()
+    _until(app, lambda: window._gridding is None, timeout=30.0)
+    assert window.state.slice_overview.lattice is not None
+    # The slice's own names: R0C0 where the dish's middle is, not the
+    # first cell seen.
+    from micropick.slices.picking import row_col
+    start = row_col(window._names["R1C1"])
+    assert start != (1, 1)
+    lattice = slice_overview.Lattice(*window.state.slice_overview.lattice)
+    i, j = lattice.index(window.state.slice_overview.dish_center)
+    assert 0.0 <= i < 1.0 and 0.0 <= j < 1.0
+    first = dict(window._names)
+    # Setup done: water, then the plate.
+    _until(app, lambda: window.step == "plate")
+    assert not window.step_bar.isVisible() or window.step_bar.isHidden()
+
+    # A plate put down and aligned: Picking, by itself.
+    from datetime import datetime, timezone
+
+    from micropick.slices.store import Placement
+    load = "corning_96_wellplate_360ul_flat"
+    window.rig.set_slot(5, load, False)
+    window._refresh()
+    window.state.placements["5"] = Placement(
+        load_name=load, turn_deg=0.0, shift=(0.0, 0.0), rim_z=80.0,
+        spacing_error_mm=0.0, measured_at=datetime.now(timezone.utc),
+        next_well="A1")
+    window._refresh()
+    _until(app, lambda: window.step == "picking")
+    assert window.page_bodies["picking"].isEnabled()
+
+    # The middle picked, then Move dish: the grid before drawn alone.
+    x0, y0, _, _ = slice_overview.pick_area(scenes.MICRO)
+    _, micro = scenes._pictures(dry)
+    show("microscope", micro=scenes._picked(micro, (x0, y0)))
+    _until(app, lambda: not window.rig.lease.busy)
+    window._refresh()
+    # A whole slice in view: nothing free on the blades' far sides yet.
+    assert "Choose the next in Continue" in window.target_line.text()
+    window.state.blade_across_px = (1.0, 0.0)      # measured another way
+    window.state.blade_up_px = (0.0, -1.0)
+    window._refresh()
+    assert "Check the tool" in window.target_line.text()
+    window.state.blade_across_px = (-1.0, 0.0)     # as mounted: left, up
+    window._refresh()
+    # A whole slice: nothing free on its top and left, so no choice; the
+    # operator chooses in Continue, the cuboid and the well.
+    assert "Choose the next in Continue" in window.target_line.text()
+    asked = {}
+
+    def accept(dialog):
+        asked["cells"] = [dialog.cells.itemText(i)
+                          for i in range(dialog.cells.count())]
+        dialog.cells.setCurrentText(asked["cells"][3])
+        dialog.wells.setCurrentText("B2")
+        return window_module.QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(window_module._ContinueDialog, "exec", accept)
+    window.continue_button.click()
+    assert window._chosen_cell == asked["cells"][3]
+    assert window.state.placements["5"].next_well == "B2"
+    assert window.state.placements["5"].turn_deg == 0.0   # still aligned
+    assert window.target_line.text().startswith(
+        f"Next: {asked['cells'][3]} · chosen")
+    window._chosen_cell = None
+    assert window.dish_cal_button.isEnabled()
+    window.dish_cal_button.click()
+    assert window._moving == "rise"                # the tool out first
+    _until(app, lambda: window._moving == "move", timeout=20.0)
+    assert window._pose[2] >= window.rig.motion.travel_z - 0.5
+    assert window.side.currentWidget() is window.move_page
+    assert window.finish_move.isEnabled()
+    window.stage_bar.chips[0].click()              # no leaving meanwhile
+    assert window.side.currentWidget() is window.move_page
+
+    # Turned while moving: said, and Finish moving gray until turned back.
+    _, turned = scenes._pictures(dry.moved(np.array((0.0, 0.0)),
+                                           turn_deg=1.0))
+    frames["microscope"] = turned
+    window._look_while_moving()
+    _until(app, lambda: window._move_look is None, timeout=30.0)
+    assert "turn the dish back" in window.move_line.text()
+    assert not window.finish_move.isEnabled()
+
+    upper, micro = scenes._pictures(moved)
+    truth = (slice_overview._rotation(-scenes.MICRO_TURN)
+             @ np.array((-2.1, 0.8)) / scenes.MICRO_MM)
+    frames["upper"] = upper
+    frames["microscope"] = scenes._picked(micro, (x0 + truth[0],
+                                                  y0 + truth[1]))
+    window._look_while_moving()
+    _until(app, lambda: window._move_look is None, timeout=30.0)
+    assert "Cuts at" in window.move_line.text()
+    assert window.finish_move.isEnabled()
+
+    # Finish moving: the overview position, the rim, the grid, by itself.
+    window.finish_move.click()
+    _until(app, lambda: window._moving is None, timeout=60.0)
+    assert window.step == "picking"                # back where it came from
+    assert window.side.currentWidget() is window.pages["picking"]
+    assert window.role == "microscope"
+    held = window.state.slice_overview
+    assert held.moves == 1 and held.rim_center is not None
+    # The shift is the overlap's: to the micrometer, not the rim's.
+    shift = slice_overview.micro_shift(
+        registration_of(window.state.overview_match), held.shift)
+    assert shift == pytest.approx(tuple(truth), abs=1.5)
+    assert "unsure" not in window.grid_line.text()
+    # The dish went 2.1 mm left: the field now shows cuboids 5 columns to
+    # the right of the first.
+    _, col = row_col(window._names["R1C1"])
+    assert col - start[1] in (5, 6)
+    assert first != window._names
+
+    # Manual and back, the picture as it was: picking goes on.
+    window._enter_manual()
+    assert window.step == "manual"
+    window.stage_bar.chips[0].click()              # only back to Picking
+    assert window.step == "manual"
+    window.manual_back.click()
+    _until(app, lambda: window._manual_check is None
+           and not window._manual_check_due, timeout=20.0)
+    assert window.step == "picking"
+    assert not window._must_calibrate
+    assert window.continue_button.isEnabled()
+    # Manual and back, the dish touched meanwhile: Dish calibration first.
+    window._enter_manual()
+    frames["microscope"] = np.roll(frames["microscope"], 40, axis=1)
+    window.manual_back.click()
+    _until(app, lambda: window._manual_check is None
+           and not window._manual_check_due, timeout=20.0)
+    assert window._must_calibrate
+    assert not window.continue_button.isEnabled()
+    assert "Dish calibration first" in window.picking_line.text()
+    assert window.dish_cal_button.isEnabled()
+
+    window.overview_switch.setChecked(True)
+    kinds = {type(item).__name__ for item in window.view._overlay}
+    assert {"Circle", "Polyline"} <= kinds
+
+
+def test_the_overview_position_keeps_the_tool_over_the_dish(app, connected):
+    """The tool stays on: the robot is told so, and its end is kept above
+    the dish's top at the overview position."""
+    window = connected
+    rig = window.rig
+    _until(app, lambda: window._pose is not None)
+    assert "Manual tip on" in rig.overview_refusal(200.0)
+    rig.register_manual_tip(51.83)
+    floor = rig.overview_floor()
+    assert floor == pytest.approx(window.state.microscope_surface_mm
+                                  + window.state.dish_height_mm + 5.0)
+    assert rig.overview_refusal(floor + 0.1) == ""
+    assert "Too low over the dish" in rig.overview_refusal(floor - 1.0)
+    x, y, _ = window._pose
+    window.state.overview_pose = (x, y, floor - 1.0)
+    from micropick.slices.rig import SliceRefused
+    with pytest.raises(SliceRefused, match="Too low"):
+        rig.to_overview_pose()
+
+
+def test_a_slice_is_named_with_the_slices_before_and_after(app, connected,
+                                                           monkeypatch):
+    from micropick.slices import window as window_module
+    from micropick.slices.window import next_name
+
+    assert next_name("S12") == "S13"
+    assert next_name("rat3_s009") == "rat3_s010"
+    assert next_name("left") == "left-2"
+    window = connected
+    window.slice_fields["slice_name"].setText("S7")
+    window.slice_fields["slice_before"].setText("S6")
+    window._keep_slice_names()
+    assert (window.state.slice_name, window.state.slice_before) == ("S7", "S6")
+    monkeypatch.setattr(window_module.QMessageBox, "question",
+                        lambda *a, **k: window_module.QMessageBox
+                        .StandardButton.Yes)
+    window._new_slice()
+    # The next in the stack: this one before it.
+    assert window.state.slice_name == "S8"
+    assert window.state.slice_before == "S7"
+    assert window.state.slice_after == ""
+    assert window.slice_fields["slice_name"].text() == "S8"
