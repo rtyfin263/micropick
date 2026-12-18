@@ -761,6 +761,13 @@ class Rig:
         well = plate.corners(definition)[which]
         if which == 0:
             held.first_pose = tuple(float(v) for v in pose)
+            # The holder's offset from the axis, as centered by hand: what
+            # Tool to A1 adds next time, no axis measured for it.
+            first = plate.nominal(definition, slot, well)
+            offset = list(self.state.well_offset)
+            offset[0] = float(pose[0] - first[0])
+            offset[1] = float(pose[1] - first[1])
+            self.state.well_offset = tuple(offset)
         else:
             held.last_pose = tuple(float(v) for v in pose)
         held.turn_deg = held.shift = held.rim_z = None

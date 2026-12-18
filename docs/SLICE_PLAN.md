@@ -278,6 +278,7 @@ PTFE 膜碎片泡水後是透明的。可能的辨識方式依優先順序為偏
   - **Picking**：下一顆以橘框標在畫面上。暫停時可以做 Well-plate 校正、Dish 校正、Manual，任選、不限次數，做完都回到 Picking；按 **Continue**（第一次是 Start）時才問從哪個 well 開始擺放（預設下一個空的 well，對準保留）。撿取本身（block 3–11）還沒寫，Continue 現在只設定 well。
 - **Dish**、**Manual** 兩頁不在 bar 上，只從 Picking 進出。
   - Manual 是手動控制（Liquid、Frames、點畫面移動工具）。回 Picking 時，把顯微鏡畫面跟進 Manual 時的比對：偏移超過 2 px（`MANUAL_MOVED_PX`）或比對不到，就必須先做 Dish 校正才能 Continue；那次 Dish 校正用進 Manual 時的畫面當移動前的畫面。
+- **不量中軸**：Well-plate 校正時 holder 對準 A1、H12 的位置已經包含 holder 和中軸的偏差。按 A1 centered 時，程式把「實際位置 − 圖面 A1」存成 well offset 的 X、Y，下次 Tool to A1 先加上它。所以 Measure the axis、五角形尺寸輸入、Use the holder 都從畫面上拿掉（程式碼保留），工具不用為了量中軸拆裝。
 - **撿取順序**（屬於 picking，不是校正；`slices/picking.py` 的 `choose`，只在中間 70% 內）：工具固定裝成刀朝左、朝上（畫面上看），交會點在 cuboid 的右下角（`picking.LEFT_UP`），刀切的是下邊和右邊，所以上邊和左邊必須已經沒有 cuboid 才能撿。Calibrate 量到的刀片方向（`blade_across_px`、`blade_up_px`）只用來檢查，不是左上就顯示「Check the tool.」。
   1. 整個視野內，只碰一邊（且是刀的那兩邊之一）的優先；
   2. 沒有的話，以最左上那顆為中心取 7×7 格（`WINDOW` = 3，空格也算在範圍內），找兩邊都碰（剛好是刀的兩邊）的；

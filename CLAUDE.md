@@ -963,6 +963,10 @@ Calibrate are said, and blades off square by more than `blade_square_tol_deg`
 (5: the bench holder's are 3.5° off). The Well card's Use the holder fills the
 well offset's X and Y with the holder's (`tool.well_offset`); the holder's fit
 in a well is not checked (each is made smaller than the wells' opening).
+The axis, the holder typed and Use the holder are not shown (their code stays):
+A1 centered learns the well offset's X and Y, the holder's offset from the axis
+as centered by hand, which Tool to A1 adds next time, so the tool is never taken
+off for the axis.
 
 A plate is measured at each placement (`slices.plate`, the Well card): Tool to
 A1 (the drawing's corner well, 3 mm over its top, the well offset's X and Y

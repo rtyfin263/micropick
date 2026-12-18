@@ -1095,6 +1095,16 @@ class SliceWindow(QMainWindow):
         self.points_line = muted_label("", box)
         self.points_line.setWordWrap(True)
         column.addWidget(self.points_line)
+        # Not shown: the plate's alignment by hand gives the holder's offset
+        # from the axis (A1 centered learns it), so neither the axis nor the
+        # holder typed is wanted on the way. Their code stays.
+        for widget in (self.axis_line, self.axis_button, self.holder_save,
+                       *self.holder_fields):
+            widget.setVisible(False)
+        for row in range(grid.rowCount()):
+            item = grid.itemAtPosition(row, 0)
+            if item is not None and item.widget() is not None:
+                item.widget().setVisible(False)
         return box
 
     def _measure(self, measure, what: str) -> None:
@@ -1488,6 +1498,9 @@ class SliceWindow(QMainWindow):
         self.use_holder.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.use_holder.clicked.connect(self._use_holder)
         holder.addWidget(self.use_holder)
+        # Not shown: A1 centered learns the well offset's X and Y.
+        self.holder_line.setVisible(False)
+        self.use_holder.setVisible(False)
         column.addLayout(holder)
         row = QHBoxLayout()
         self.replaced_button = secondary_button("Plate replaced…", box)
@@ -1836,8 +1849,15 @@ class SliceWindow(QMainWindow):
         if chosen is None:
             return
         slot, _labware_id, definition = chosen
+        self._keep_fields()
         self._run(lambda: self.rig.mark_corner(int(slot), definition, which),
-                  "aligning the plate")
+                  "aligning the plate", then=lambda _r: self._show_offset())
+
+    def _show_offset(self) -> None:
+        """The well offset's fields as the rig has it: A1 centered learns
+        its X and Y."""
+        for field, value in zip(self.offsets, self.state.well_offset):
+            field.setValue(value)
 
     def _plate_replaced(self) -> None:
         """The plate put down again: asked which well to go on from, the

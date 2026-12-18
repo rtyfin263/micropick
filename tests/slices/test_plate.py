@@ -75,6 +75,17 @@ def test_the_plate_is_aligned_by_hand_and_every_well_reached(rig):
     assert reached.pose[2] == pytest.approx(77.0, abs=0.01)
 
 
+def test_a1_centered_learns_the_holder_offset_for_next_time(rig):
+    """No axis measured: A1 centered by hand gives the holder's X and Y
+    from the axis, which Tool to A1 adds the next time."""
+    definition = rig.definition(PLATE)
+    a1 = plate.nominal(definition, SLOT, "A1")
+    rig.state.well_offset = (0.0, 0.0, 2.0)
+    rig.api._pos = np.array((*(a1 + (3.1, -1.4)), 75.0))
+    rig.mark_corner(SLOT, definition, 0)
+    assert rig.state.well_offset == pytest.approx((3.1, -1.4, 2.0))
+
+
 def test_a_wrong_second_corner_is_forgotten(rig):
     definition = rig.definition(PLATE)
     rig.api._pos = np.array((*plate.nominal(definition, SLOT, "A1"), 75.0))
