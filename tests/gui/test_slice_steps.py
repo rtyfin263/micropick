@@ -694,6 +694,43 @@ def test_the_overview_names_the_cuboids_over_the_whole_slice(
     assert asked["cells"][3] in held.picked
     assert window.state.in_tip_ul == pytest.approx(5.0)
     assert not window.pick_button.isEnabled()
+    # Wash: over the lower camera's middle, then the lower camera shown and
+    # the cuboids there counted (the stand-in, in mock).
+    from micropick.slices.mock import DEVICES
+    state = window.state
+    state.lower_device = DEVICES["lower"]
+    state.lower_camera_slot = 3
+    state.lower_camera_surface_mm = 70.0
+    state.wash_wait_s = 0.0
+    assert not window.wash_button.isEnabled()        # not calibrated
+    state.lower_matrix = [[0.01, 0.0, 180.0], [0.0, 0.01, 100.0]]
+    state.lower_map_device = DEVICES["lower"]
+    state.lower_map_resolution = (4000, 3000)
+    frames["lower"] = np.full((3000, 4000, 3), 30, np.uint8)
+    frames["lower"][1500:1540, 2000:2040] = 230      # one cuboid's size
+
+    def open_lower(role, name, robot):
+        camera = open_camera(role, name, robot)
+        camera.read_after = lambda t, skip=0, timeout=2.0: frames[role].copy()
+        return camera
+
+    monkeypatch.setattr(window_module, "open_mock_camera", open_lower)
+    window._refresh()
+    assert window.wash_button.isEnabled()
+    window.refuse = said.append
+    window.wash_button.click()
+    _until(app, lambda: window._worker is None, timeout=20.0)
+    _until(app, lambda: window._wash_count is not None, timeout=20.0)
+    assert said == []
+    del window.refuse
+    assert window.shown == "lower"
+    assert window._wash_count.n == 1
+    assert window.state.in_tip_ul == 0.0
+    assert not window.wash_button.isEnabled()
+    monkeypatch.setattr(window_module, "open_mock_camera", open_camera)
+    window._show_role("microscope")
+    _until(app, lambda: window._opening is None
+           and window.role == "microscope", timeout=20.0)
     held.picked.remove(asked["cells"][3])
     held.skipped[:] = before
     # Its settings fold away, kept as typed.

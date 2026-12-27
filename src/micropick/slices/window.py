@@ -66,7 +66,7 @@ from ..hardware import devices
 from ..viz import overlays
 from ..workflows.jog import Reached
 from . import (address, calibration, cameras, check, drag, manual_tip, plate,
-               steps, surface, tool)
+               steps, surface, tool, wash)
 from .corner import Corner, find_corner
 from .grid import BENCH_MM_PER_PX, PITCHES_MM, Grid, GridNotFound, find_grid
 from .overview import (OVERLAP_SEARCH_MM, TURNED_DEG, UNSURE_CELLS,
@@ -134,6 +134,9 @@ MOVE_LOOK_MS = 3000
 BEFORE_COLOR = (0, 215, 255)
 PICK_COLOR = (190, 190, 190)
 SETTLE_MS = 1000
+# The lower camera's calibration points this far apart, mm: it sees more
+# of the deck a pixel than the microscope.
+LOWER_SPACING_MM = 1.0
 # The cuboid picked next, drawn over the grid (BGR): orange.
 TARGET_COLOR = (0, 140, 255)
 # Back from Manual: the picture this far from the one before, or not found
@@ -565,6 +568,12 @@ class SliceWindow(QMainWindow):
         self._cut_cell: str | None = None
         # The drag's shift on the picture, for Pick up's look at the spot.
         self._drag_shift_px: tuple[float, float] | None = None
+        # The washing plate's count (`wash`): due once the lower camera is
+        # shown after a wash, the worker counting, and what it found.
+        self._counter = wash.Counter(mock=self.rig.mock)
+        self._count_due = False
+        self._counting: Worker | None = None
+        self._wash_count: wash.Count | None = None
         self._manual_check: Worker | None = None
         self._manual_check_due = False
         self._move_timer = QTimer(self)
@@ -1262,8 +1271,13 @@ class SliceWindow(QMainWindow):
         self.pick_button.setToolTip("Aspirates the cuboid dragged out, then "
                                     "checks the picture.")
         self.pick_button.clicked.connect(self._pick_target)
+        self.wash_button = secondary_button("Wash", box)
+        self.wash_button.setToolTip("Lets the cuboid out over the lower "
+                                    "camera, in and out again, then counts "
+                                    "the cuboids there.")
+        self.wash_button.clicked.connect(self._wash)
         for button in (self.find_here, self.skip_button, self.cut_button,
-                       self.drag_button, self.pick_button):
+                       self.drag_button, self.pick_button, self.wash_button):
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             row.addWidget(button)
         row.addStretch(1)
@@ -1315,6 +1329,10 @@ class SliceWindow(QMainWindow):
         ("pick_rise_mm", "Rise slowly to, mm over", (0.0, 20.0), 1),
         ("pick_rise_speed_mm_s", "Slow rise, mm/s", (0.05, 5.0), 2),
         ("pick_retries", "Tries again", (0, 5), 0),
+        ("wash_above_mm", "Wash over the bottom, mm", (0.2, 10.0), 2),
+        ("wash_volume_ul", "Wash volume, µl", (0.1, 50.0), 1),
+        ("wash_flow_ul_s", "Wash flow, µl/s", (0.1, 300.0), 1),
+        ("wash_wait_s", "Wash wait, s", (0.0, 30.0), 1),
     )
 
     def _pick_settings_card(self) -> QWidget:
@@ -2050,13 +2068,19 @@ class SliceWindow(QMainWindow):
             self._target = (u, v)
 
     def _calibrate(self) -> None:
-        if not self._microscope_shown():
-            self.refuse("Show the microscope first.")
+        """Calibrate the camera shown: the microscope, or the lower camera
+        at the washing plate's bottom (its points farther apart: it sees
+        more of the deck a pixel)."""
+        lower = self.camera is not None and self.role == "lower"
+        if not self._microscope_shown() and not lower:
+            self.refuse("Show the microscope or the lower camera first.")
             return
         self._target = None
         self._run(self.rig.calibrate, "calibrating", run=True,
                   camera=self.camera, device=self.device,
-                  spacing_mm=calibration.SPACING_MM)
+                  spacing_mm=(LOWER_SPACING_MM if lower
+                              else calibration.SPACING_MM),
+                  which="lower" if lower else "microscope")
 
     def _find_focus(self) -> None:
         if not self._microscope_shown():
@@ -2222,6 +2246,7 @@ class SliceWindow(QMainWindow):
             return
         self._move_on()
         self._check_after_manual()
+        self._count_washed()
         self._refresh()
 
     def _camera_failed(self, reason: str) -> None:
@@ -3157,6 +3182,94 @@ class SliceWindow(QMainWindow):
                   then=lambda _result: self._picked_up(name), camera=camera,
                   regions=self._pick_regions(), name=name)
 
+    def _wash_refusal(self) -> str:
+        if self.rig.tip.attached is not True:
+            return "Put the tool on first."
+        if self.state.in_tip_ul <= 0:
+            return "Pick a cuboid up first."
+        if self.rig.lower_map() is None:
+            return "Calibrate the lower camera first."
+        return ""
+
+    def _wash(self) -> None:
+        """Wash: the cuboid let out over the lower camera, in and out again
+        (`Rig.wash`), then the lower camera shown and its cuboids counted."""
+        problem = self._wash_refusal()
+        if problem:
+            self.refuse(problem)
+            return
+        self._wash_count = None
+        self._run(self.rig.wash, "washing", run=True,
+                  then=lambda _result: self._washed())
+
+    def _washed(self) -> None:
+        self._count_due = True
+        if self.shown != "lower":
+            self._show_role("lower")
+        self._count_washed()
+
+    def _count_washed(self) -> None:
+        """The cuboids in the washing plate counted off the GUI thread, once
+        the lower camera is open after a wash."""
+        if (not self._count_due or self._counting is not None
+                or self._opening is not None or self.camera is None
+                or self.role != "lower"):
+            return
+        self._count_due = False
+        camera, counter = self.camera, self._counter
+        pixel_map = self.rig.lower_map()
+        mm_per_px = None if pixel_map is None else pixel_map.mm_per_px
+        name, cuboid_mm = self.state.cuboid_model, self.state.cuboid_mm
+
+        def count():
+            frame = camera.read_after(time.monotonic(), skip=2, timeout=10.0)
+            return counter.count(frame, name=name, mm_per_px=mm_per_px,
+                                 cuboid_mm=cuboid_mm)
+
+        worker = Worker(count, background=True, what="counting the cuboids")
+        worker.finished.connect(self._counted)
+        worker.failed.connect(self._count_failed)
+        self._counting = worker
+        self._refresh()
+        worker.start()
+
+    def _counted(self, found: wash.Count) -> None:
+        """One: on to picking it up again. None or more: for the operator,
+        the tool over the middle, said in a box."""
+        self._counting = None
+        self._wash_count = found
+        if found.n == 1:
+            self.tell(found.said())
+        else:
+            words = (f"{found.said()} The tool is over the middle. "
+                     + ("Look at the blade." if found.n == 0 else
+                        "Choose the cuboid by hand."))
+            box = QMessageBox(QMessageBox.Icon.Information, "Washing plate",
+                              words, QMessageBox.StandardButton.Ok, self)
+            box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            box.open()
+            self._wash_notice = box
+        self._refresh()
+
+    def _count_failed(self, reason: str) -> None:
+        self._counting = None
+        self.refuse(f"The cuboids were not counted: {reason}")
+        self._refresh()
+
+    def _wash_marks(self) -> list:
+        """The count's boxes on the lower camera: a cuboid's size orange,
+        the others gray."""
+        found = self._wash_count
+        if found is None:
+            return []
+        sized = set(found.cuboids)
+        return [overlays.Polyline(
+            points=np.rint([(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+                           ).astype(np.int32),
+            closed=True, color=TARGET_COLOR if box in sized else PICK_COLOR,
+            thickness=4 if box in sized else 2)
+            for box in found.boxes for x0, y0, x1, y1 in (box,)]
+
     def _picked_up(self, name: str) -> None:
         """Picked: the cuboid counted out of the slice. Not checked, or
         anything else: said in a box, picking paused for the operator."""
@@ -3375,6 +3488,8 @@ class SliceWindow(QMainWindow):
                                     and not self._drag_refusal())
         self.pick_button.setEnabled(free and not checking
                                     and not self._pick_refusal())
+        self.wash_button.setEnabled(free and self._counting is None
+                                    and not self._wash_refusal())
         self.plate_cal_button.setEnabled(not checking)
         self.dish_cal_button.setEnabled(
             free and not checking and self._moving is None
@@ -3478,6 +3593,17 @@ class SliceWindow(QMainWindow):
         z = self.state.map_z_mm
         return line if z is None else f"{line} · Z {z:.2f}"
 
+    def _lower_map_line(self) -> str:
+        pixel_map = self.rig.lower_map()
+        if pixel_map is None:
+            return "Lower camera: not calibrated."
+        when = self.state.lower_map_measured_at
+        date = when.astimezone().strftime("%d %b %H:%M") if when else "?"
+        z = self.state.lower_map_z_mm
+        return (f"Lower camera: calibrated {date} · "
+                f"{pixel_map.mm_per_px * 1000:.2f} µm/px"
+                + ("" if z is None else f" · Z {z:.2f}"))
+
     def _show_marks(self, pixel_map) -> None:
         if self.overview_switch.isChecked():
             self.view.set_overlay_items(self._overview_marks())
@@ -3506,6 +3632,8 @@ class SliceWindow(QMainWindow):
                                     else None, self._names))
             if self.step == "picking":
                 marks.extend(self._picking_marks())
+        elif self.role == "lower" and self.camera is not None:
+            marks.extend(self._wash_marks())
         self.view.set_overlay_items(marks)
 
     # -- aligning the blade by hand ------------------------------------------
@@ -3665,7 +3793,9 @@ class SliceWindow(QMainWindow):
             button.setEnabled(switchable)
         for chooser in self.devices.values():
             chooser.setEnabled(switchable)
-        self.calibrate_button.setEnabled(free and self._microscope_shown())
+        self.calibrate_button.setEnabled(
+            free and (self._microscope_shown() or (
+                self.camera is not None and self.role == "lower")))
         self.focus_button.setEnabled(free and self._microscope_shown())
         mapped = self._microscope_map() is not None
         self.axis_button.setEnabled(free and self._microscope_shown() and mapped
@@ -3691,7 +3821,7 @@ class SliceWindow(QMainWindow):
         self.sample_line.setText(
             "Sample: not set." if sample is None else
             "Sample: X {:.2f}  Y {:.2f}  Z {:.2f}".format(*sample))
-        self.map_line.setText(self._map_line())
+        self.map_line.setText(f"{self._map_line()}\n{self._lower_map_line()}")
         axis, needle, points = self._tool_lines()
         self._show_surface(free, tip_on)
         self._show_alignment()

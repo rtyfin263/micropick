@@ -965,8 +965,17 @@ the travel height, and compares the microscope's picture taken before the cut
 (the tool at the travel height) with the one now: only what changed in the cell,
 the spot dragged to and the neighbors, no tissue recognized. The cuboid still at
 the spot is aspirated again there, `pick_retries` (2) times at most; picked, its
-name is picked; anything else is said in a box, not modal. Their numbers are Pick
-settings, a `Section` folded at the start, each kept as typed.
+name is picked; anything else is said in a box, not modal. Wash (`slices.wash`,
+`Rig.wash`) puts the needle's mouth (the corner while not measured) over the
+lower camera's middle through the lower camera's own map (`Rig.lower_map`,
+`lower_*` in `slices.json`, made by Calibrate with the lower camera shown, its
+points 1 mm apart), slowing down to `wash_above_mm` over the washing plate's
+bottom (the lower camera's surface): all in the tip out, a wait, in, a wait, out,
+the tool raised slowly; then the lower camera is shown and the cuboid model
+counts there (boxes of a cuboid's size only; the stand-in in --mock or with no
+`.pt` in `ml_models/`, said). One is a toast; none or more is said in a box, the
+tool over the middle. Their numbers are Pick settings, a `Section` folded at the
+start, each kept as typed.
 
 The tool's points are offsets from the robot's axis on the deck (`slices.tool`,
 the Tip page's Tool card), since the robot moves its axis. The axis is measured

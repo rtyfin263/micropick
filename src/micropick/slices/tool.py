@@ -194,6 +194,17 @@ def points(state) -> ToolPoints:
     return ToolPoints(corner, needle, holder, blade_deg)
 
 
+def needle_from_corner(state) -> np.ndarray | None:
+    """The needle's mouth from the corner on the deck, mm: what needs no
+    axis. None while it is not measured against this map."""
+    if (state.matrix is None or state.blade_across_px is None
+            or state.needle_in_l_mm is None
+            or state.needle_map_at != state.map_measured_at):
+        return None
+    axes = blade_axes(state.matrix, state.blade_across_px, state.blade_up_px)
+    return from_l(state.needle_in_l_mm, axes)
+
+
 def well_offset(holder) -> tuple[float, float]:
     """The x and y of the robot's well offset that put the holder's middle,
     `holder` mm from the axis, over a well's: the axis goes the other way."""

@@ -212,6 +212,23 @@ class SliceState(BaseModel):
     pick_rise_mm: float = Field(default=3.0, ge=0.0, le=20.0)
     pick_rise_speed_mm_s: float = Field(default=0.5, gt=0.0, le=5.0)
     pick_retries: int = Field(default=2, ge=0, le=5)
+    # Washing it (`wash`): over the lower camera's middle, the tool this
+    # high over the washing plate's bottom (the lower camera's surface), the
+    # volume aspirated back, its flow rate and the wait between.
+    wash_above_mm: float = Field(default=1.0, ge=0.2, le=10.0)
+    wash_volume_ul: float = Field(default=5.0, gt=0.0, le=50.0)
+    wash_flow_ul_s: float = Field(default=10.0, gt=0.0, le=300.0)
+    wash_wait_s: float = Field(default=1.0, ge=0.0, le=30.0)
+    # The cuboid model's file in `ml_models/`; "" for the first `.pt` there.
+    cuboid_model: str = ""
+
+    # The lower camera's map, made as the microscope's (`calibration`), at
+    # the washing plate's bottom.
+    lower_matrix: list[list[float]] | None = None
+    lower_map_device: str | None = None
+    lower_map_resolution: tuple[int, int] | None = None
+    lower_map_measured_at: datetime | None = None
+    lower_map_z_mm: float | None = None
 
     # Each plate's placement, by slot (`plate`).
     placements: dict[str, Placement] = Field(default_factory=dict)

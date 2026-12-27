@@ -831,6 +831,55 @@ class Rig:
         return self._reached(verdict.said if verdict.kind == check.PICKED
                              else None)
 
+    # -- the washing plate (`wash`, SLICE_PLAN §9 steps 9 to 11) -------------
+
+    def wash_settings(self) -> dict:
+        state = self.state
+        return {"above_mm": state.wash_above_mm,
+                "volume": state.wash_volume_ul, "flow": state.wash_flow_ul_s,
+                "wait_s": state.wash_wait_s}
+
+    def wash_xy(self) -> tuple[float, float]:
+        """The pose that puts the needle's mouth (the corner while it is
+        not measured) over the lower camera's middle."""
+        pixel_map = self.lower_map()
+        if pixel_map is None:
+            raise SliceRefused("Calibrate the lower camera first.")
+        w, h = self.state.lower_map_resolution
+        xy = np.asarray(pixel_map.robot(w / 2.0, h / 2.0), dtype=float)
+        needle = tool.needle_from_corner(self.state)
+        if needle is not None:
+            xy = xy - needle
+        return float(xy[0]), float(xy[1])
+
+    def wash(self, *, cancel: threading.Event) -> Reached:
+        """Over the lower camera's middle, slowing down to `wash_above_mm`
+        over the washing plate's bottom: all in the tip out, a wait, the
+        volume in again, a wait, out again; then straight up, slowly first.
+        The cuboid stays in the washing plate. **Moves the tool down.**"""
+        self._need_tip()
+        if self.state.in_tip_ul <= 0:
+            raise SliceRefused("Pick a cuboid up first.")
+        if self.state.lower_camera_slot is None:
+            raise SliceRefused("Put the lower camera on the deck first.")
+        settings = self.wash_settings()
+        xy = self.wash_xy()
+        z = self.state.lower_camera_surface_mm + settings["above_mm"]
+        self._checked((*xy, z))
+        self._tip_to(xy, z)
+        try:
+            self.dispense(self.state.in_tip_ul, settings["flow"])
+            for out in (False, True):
+                if cancel.wait(settings["wait_s"]):
+                    raise SliceRefused("Stopped. The tool is raised.")
+                if out:
+                    self.dispense(self.state.in_tip_ul, settings["flow"])
+                else:
+                    self.aspirate(settings["volume"], settings["flow"])
+        finally:
+            self.motion.rise(slowly=True)
+        return self._reached("Washed. Counting the cuboids…")
+
     def _rise_out(self, over_mm: float, speed: float) -> None:
         """Straight up slowly to `over_mm` over the membrane (out of the
         liquid), then to the travel height."""
@@ -1070,6 +1119,20 @@ class Rig:
             return None
         return pixel_map
 
+    def lower_map(self) -> PixelToRobot | None:
+        """The lower camera's map, if it is of the lower camera's device
+        and still looks like one."""
+        state = self.state
+        if (state.lower_matrix is None or state.lower_map_resolution is None
+                or state.lower_map_device != state.lower_device):
+            return None
+        pixel_map = PixelToRobot(tuple(map(tuple, state.lower_matrix)))
+        problem = calibration.check(pixel_map)
+        if problem:
+            log.error("the lower camera's map is not used: %s", problem)
+            return None
+        return pixel_map
+
     def to_pixel(self, device: str, size, u: float, v: float) -> Reached:
         """The tool's point to pixel (u, v), straight across at its height."""
         pixel_map = self.pixel_map(device, size)
@@ -1273,16 +1336,20 @@ class Rig:
                                  timeout=timeout)
 
     def calibrate(self, camera, device: str, spacing_mm: float, *,
-                  cancel: threading.Event) -> Reached:
+                  cancel: threading.Event,
+                  which: str = "microscope") -> Reached:
         """The tool round four points about where it stands, at its height,
         and the map from what was seen. See `calibration`. It ends back at
-        the start, however it ends. Stores nothing unless all of it passes."""
+        the start, however it ends. Stores nothing unless all of it passes.
+        `which` "lower": the lower camera's map, at the washing plate's
+        bottom; the blades and the membrane are the microscope's."""
         start = np.array(self.pose())
         corner = self._corner_at(camera, settle_s=0.0)
         if corner is None:
             raise CalibrationRefused("The blade is not in the picture.")
         self._in_the_middle(corner, camera)
-        current = self.pixel_map(device, camera.resolution)
+        current = (self.lower_map() if which == "lower"
+                   else self.pixel_map(device, camera.resolution))
         scale = (current.mm_per_px if current
                  else calibration.NOMINAL_MM_PER_PX)
         problem = calibration.room_refusal(corner.point, camera.resolution,
@@ -1329,6 +1396,17 @@ class Rig:
         gap = calibration.verify(pixel_map, pose[:2], back.point)
 
         state = self.state
+        if which == "lower":
+            state.lower_matrix = [list(row) for row in pixel_map.matrix]
+            state.lower_map_device = device
+            state.lower_map_resolution = tuple(camera.resolution)
+            state.lower_map_measured_at = datetime.now(timezone.utc)
+            state.lower_map_z_mm = float(start[2])
+            self._save()
+            log.info("lower camera calibrated: %.2f µm per pixel, fit %.3f "
+                     "mm, back at the start %.3f mm",
+                     pixel_map.mm_per_px * 1000, residual, gap)
+            return Reached(pose, "Lower camera calibrated and saved.")
         state.matrix = [list(row) for row in pixel_map.matrix]
         state.map_device = device
         state.map_resolution = tuple(camera.resolution)
