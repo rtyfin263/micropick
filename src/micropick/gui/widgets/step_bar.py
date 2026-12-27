@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QPushButton, QWidget
 
 from ..theme import COLORS, SIZES, ui_font
@@ -38,6 +38,9 @@ class StepChip(QPushButton):
         self.done = False
         self.current = False
         self.optional = False
+        # A chip that is no numbered step (Slice picking's Manual tab): a
+        # triangle in its mark, never a number or a check.
+        self.triangle = False
         self.setProperty("current", False)
         # Room on the left for the painted mark.
         self.setStyleSheet(f"padding-left: {self.MARK + 16}px;")
@@ -59,7 +62,7 @@ class StepChip(QPushButton):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         d = self.MARK
         rect = QRectF(8, (self.height() - d) / 2, d, d)
-        if self.done and not self.current:
+        if self.done and not self.current and not self.triangle:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(COLORS["ok-bg"]))
             painter.drawEllipse(rect)
@@ -76,10 +79,16 @@ class StepChip(QPushButton):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(fill))
             painter.drawEllipse(rect)
-            painter.setPen(QColor(ink))
-            painter.setFont(ui_font(12, 700))
-            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter,
-                             str(self.number))
+            if self.triangle:
+                painter.setBrush(QColor(ink))
+                painter.drawPolygon(QPolygonF(
+                    [rect.topLeft() + QPointF(x * d, y * d)
+                     for x, y in ((.50, .28), (.74, .70), (.26, .70))]))
+            else:
+                painter.setPen(QColor(ink))
+                painter.setFont(ui_font(12, 700))
+                painter.drawText(rect, Qt.AlignmentFlag.AlignCenter,
+                                 str(self.number))
         if self.optional and not self.done:
             pen = QPen(QColor(COLORS["accent" if self.current else "muted"]),
                        1.5)

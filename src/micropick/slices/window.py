@@ -82,8 +82,8 @@ from .mock import DEVICES as MOCK_DEVICES
 from .mock import open_mock_camera
 from .rig import RESOLUTION, Rig, SliceRefused
 from . import picking
-from .steps import (ASIDE, OPTIONAL, SETUP, STAGES, STEPS, TITLES, Facts,
-                    stage_of)
+from .steps import (ASIDE, MANUAL, OPTIONAL, SETUP, STAGES, STEPS, TITLES,
+                    Facts, stage_of)
 
 __all__ = ["SliceWindow"]
 
@@ -482,12 +482,6 @@ class SliceWindow(QMainWindow):
         self.light_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.light_button.clicked.connect(self._toggle_lights)
         self.view.add_top_widget(self.light_button)
-        # Manual from any page, back to the page it was opened from.
-        self.manual_top = secondary_button("Manual")
-        self.manual_top.setToolTip("The hand controls, from any page.")
-        self.manual_top.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.manual_top.clicked.connect(self._enter_manual)
-        self.view.add_top_widget(self.manual_top)
         self.stop_button = danger_button("STOP")
         self.stop_button.setToolTip("Stops what the robot does (Esc).")
         self.stop_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -528,6 +522,8 @@ class SliceWindow(QMainWindow):
         # The stages on top; Setup's own steps under them while it is shown.
         self.stage_bar = StepBar([TITLES[stage] for stage in STAGES])
         self.stage_bar.clicked.connect(lambda n: self._show_stage(STAGES[n]))
+        # Manual is a tab, no step: a triangle, not a number.
+        self.stage_bar.chips[STAGES.index(MANUAL)].triangle = True
         self.step_bar = StepBar([TITLES[step] for step in SETUP])
         self.step_bar.clicked.connect(lambda n: self._show_step(SETUP[n]))
         self.footer = Footer()
@@ -607,8 +603,10 @@ class SliceWindow(QMainWindow):
         self._photo_due: str | None = None
         self._photographing: Worker | None = None
         self._manual_check: Worker | None = None
-        # The page Manual was opened from, and goes back to.
+        # The page Manual was opened from, and goes back to; and Picking's
+        # picture to be looked at again once Picking is shown.
         self._manual_return = "picking"
+        self._manual_pending = False
         self._manual_check_due = False
         self._move_timer = QTimer(self)
         self._move_timer.setInterval(MOVE_LOOK_MS)
@@ -703,10 +701,21 @@ class SliceWindow(QMainWindow):
         if step in SETUP:
             self._setup_step = step
         self.side.setCurrentWidget(self.pages[step])
+        if step == "picking" and self._manual_pending:
+            # Manual was opened from Picking: the picture looked at again.
+            self._manual_pending = False
+            self._manual_check_due = True
+            if self.shown != "microscope":
+                self._show_role("microscope")
+            self._check_after_manual()
         self._refresh()
 
     def _show_stage(self, stage: str) -> None:
-        """A stage on the top bar: Setup on the step last shown there."""
+        """A tab on the top bar: Setup on the step last shown there; Manual
+        from wherever this is."""
+        if stage == MANUAL:
+            self._enter_manual()
+            return
         self._show_step(self._setup_step if stage == "setup" else stage)
 
     def _step_by(self, delta: int) -> None:
@@ -740,18 +749,20 @@ class SliceWindow(QMainWindow):
         Until a step is chosen, the first not done is shown."""
         facts = self._facts()
         if not self._step_chosen and self._moving is None \
-                and self.step not in ASIDE:
+                and self.step not in (*ASIDE, MANUAL):
             self.step = steps.first_open(facts)
             if self.step in SETUP:
                 self._setup_step = self.step
             self.side.setCurrentWidget(self.pages[self.step])
-        states = {step: steps.state(step, facts) for step in (*STEPS, *ASIDE)}
+        states = {step: steps.state(step, facts)
+                  for step in (*STEPS, *ASIDE, MANUAL)}
         self._go_on(states)
         stage = stage_of(self.step)
         setup_done = all(states[step].done or step in OPTIONAL
                          for step in SETUP)
         self.stage_bar.set_state(STAGES.index(stage),
-                                 [setup_done, states["plate"].done, False])
+                                 [setup_done, states["plate"].done, False,
+                                  False])
         self.step_bar.setVisible(stage == "setup")
         self.step_bar.set_state(SETUP.index(self._setup_step),
                                 [states[step].done for step in SETUP])
@@ -767,7 +778,7 @@ class SliceWindow(QMainWindow):
         current = states[self.step]
         last = self.step == STEPS[-1]
         # Laid out again only when it changed: this runs at each pose read.
-        aside = self._moving is not None or self.step in ASIDE
+        aside = self._moving is not None or self.step in (*ASIDE, MANUAL)
         navigation = (self.step != STEPS[0] and not aside,
                       not last and not aside,
                       current.done or self.step in OPTIONAL)
@@ -3725,7 +3736,7 @@ class SliceWindow(QMainWindow):
 
     def _enter_manual(self) -> None:
         """Manual, from any page; from Picking the microscope's picture
-        kept, to be looked at again on the way back."""
+        kept, to be looked at again when Picking is shown next."""
         if self.step == "manual":
             return
         if self._moving is not None:
@@ -3733,10 +3744,12 @@ class SliceWindow(QMainWindow):
             return
         self._manual_return = self.step
         self.manual_back.setText(f"Back to {TITLES[self.step]}")
-        self.manual_line.setVisible(self.step == "picking")
+        self.manual_line.setVisible(self.step == "picking"
+                                    or self._manual_pending)
         if self.step != "picking":
             self._show_step("manual")
             return
+        self._manual_pending = True
         frame = None
         if self._microscope_shown() and self.camera is not None:
             ok, read = self.camera.read()
@@ -3749,16 +3762,9 @@ class SliceWindow(QMainWindow):
         self._show_step("manual")
 
     def _leave_manual(self) -> None:
-        """Back to the page Manual was opened from; to Picking, the picture
-        looked at again once the microscope is shown."""
-        if self._manual_return != "picking":
-            self._show_step(self._manual_return, force=True)
-            return
-        self._manual_check_due = True
-        self._show_step("picking", force=True)
-        if self.shown != "microscope":
-            self._show_role("microscope")
-        self._check_after_manual()
+        """Back to the page Manual was opened from (Picking: its picture
+        looked at again, `_show_step`)."""
+        self._show_step(self._manual_return, force=True)
 
     def _check_after_manual(self) -> None:
         if (not self._manual_check_due or self._manual_check is not None
@@ -4147,8 +4153,6 @@ class SliceWindow(QMainWindow):
         self.home_button.setEnabled(rig.api is not None
                                     and not rig.lease.busy)
         self.stop_button.setEnabled(self._worker is not None)
-        self.manual_top.setEnabled(self.step != "manual"
-                                   and self._moving is None)
         # The robot's answer, not the click: it is what the button shows.
         self.light_button.setChecked(rig.lights is True)
         self.light_button.setEnabled(rig.lights is not None

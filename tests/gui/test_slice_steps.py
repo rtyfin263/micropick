@@ -843,12 +843,13 @@ def test_the_overview_names_the_cuboids_over_the_whole_slice(
     assert col - start[1] in (5, 6)
     assert first != window._names
 
-    # Manual and back, the picture as it was: picking goes on.
-    window._enter_manual()
+    # Manual's tab and back by another tab, the picture as it was: picking
+    # goes on.
+    window.stage_bar.chips[3].click()
     assert window.step == "manual"
-    window.stage_bar.chips[0].click()              # only back to Picking
-    assert window.step == "manual"
-    window.manual_back.click()
+    window.stage_bar.chips[0].click()              # elsewhere: no look yet
+    assert window.step != "manual" and window._manual_pending
+    window.stage_bar.chips[2].click()              # Picking: looked at
     _until(app, lambda: window._manual_check is None
            and not window._manual_check_due, timeout=20.0)
     assert window.step == "picking"
@@ -914,16 +915,23 @@ def test_a_slice_is_named_with_the_slices_before_and_after(app, connected,
     assert window.slice_fields["slice_name"].text() == "S8"
 
 
-def test_manual_opens_from_any_page_and_goes_back_there(connected):
+def test_manual_is_a_tab_beside_picking_from_any_page(connected):
     window = connected
     window._show_step("deck")
-    assert window.manual_top.isEnabled() and not window.stop_button.isHidden()
-    window.manual_top.click()
+    assert not window.stop_button.isHidden()
+    assert len(window.stage_bar.chips) == 4
+    window.stage_bar.chips[3].click()
     assert window.step == "manual"
     assert window.manual_back.text() == "Back to Deck"
     assert not window.manual_line.isVisibleTo(window)   # Picking's check only
-    assert not window.manual_top.isEnabled()
-    window.stage_bar.chips[2].click()              # only back to Deck
-    assert window.step == "manual"
+    assert window.page_bodies["manual"].isEnabled()      # robot only
     window.manual_back.click()
     assert window.step == "deck"
+    window.stage_bar.chips[3].click()
+    window.stage_bar.chips[1].click()              # any tab leaves it
+    assert window.step == "plate"
+
+
+def test_the_manual_tab_shows_a_triangle(connected):
+    chips = connected.stage_bar.chips
+    assert chips[-1].triangle and not any(c.triangle for c in chips[:-1])

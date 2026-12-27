@@ -69,7 +69,7 @@ def test_setup_then_the_plate_then_picking_which_is_never_done():
     assert first_open(aligned) == STEPS[-1] == "picking"
     for step in ASIDE:
         assert state(step, aligned).need == ""
-    assert state("dish", numbered).need == "Align the plate first."
+        assert state(step, numbered).need == "Align the plate first."
     # Manual, from any page, needs only the robot.
     assert state("manual", Facts(connected=True)).need == ""
     assert state("manual", Facts()).need == "Connect the robot first."
@@ -79,7 +79,7 @@ def test_each_page_is_under_its_stage():
     assert [stage_of(step) for step in SETUP] == ["setup"] * 5
     assert stage_of("plate") == "plate"
     assert stage_of("picking") == stage_of("dish") == "picking"
-    assert stage_of("manual") == "picking"
+    assert stage_of("manual") == "manual"                  # its own tab
 
 
 def test_heights_want_the_tool_and_are_skipped_on_opening():

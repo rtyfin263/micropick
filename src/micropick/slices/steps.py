@@ -4,11 +4,11 @@ Three stages on the top bar: Setup › Plate › Picking. Setup, before water, i
 steps of its own on a bar under it - Connect › Deck › Tip › Heights › Slice
 (the connection, the deck and folders, the tool and the microscope's map, the
 surfaces, then the slice's first overview and numbering); once done, water is
-added and Plate (the plate aligned, a well tried) follows, then Picking. Two
-pages are on no bar (`ASIDE`): Dish (the dish moved and its shift measured),
-opened from Picking while it is paused and going back to it, and Manual (the
-hand controls), opened from any page and going back to that one; it needs
-only the robot connected.
+added and Plate (the plate aligned, a well tried) follows, then Picking.
+Manual (the hand controls) is the bar's last tab, beside Picking, opened from
+any page at any time and needing only the robot connected; it is no step and
+never done. Dish (the dish moved and its shift measured) is on no bar
+(`ASIDE`), opened from Picking while it is paused and going back to it.
 
 A step's done mark and its first unmet need come from the facts each time
 (`state`), never from a visit, so that a run done by the program later can
@@ -27,6 +27,7 @@ from dataclasses import dataclass
 
 __all__ = [
     "ASIDE",
+    "MANUAL",
     "OPTIONAL",
     "SETUP",
     "STAGES",
@@ -42,8 +43,9 @@ __all__ = [
 
 SETUP = ("connect", "deck", "tip", "heights", "slice")
 STEPS = (*SETUP, "plate", "picking")
-STAGES = ("setup", "plate", "picking")
-ASIDE = ("dish", "manual")
+STAGES = ("setup", "plate", "picking", "manual")
+ASIDE = ("dish",)
+MANUAL = "manual"
 TITLES = {"connect": "Connect", "deck": "Deck", "tip": "Tip",
           "heights": "Heights", "slice": "Slice", "plate": "Plate",
           "picking": "Picking", "setup": "Setup", "dish": "Dish",
@@ -88,7 +90,7 @@ def stage_of(step: str) -> str:
     """The top bar's stage a step is shown under."""
     if step in SETUP:
         return "setup"
-    return "picking" if step in ASIDE else step
+    return "picking" if step in ASIDE else step   # Manual its own
 
 
 # What each step needs, in order: (fact met, sentence, step that meets it).
@@ -99,7 +101,7 @@ def _needs(step: str, facts: Facts) -> list[tuple[bool, str, str]]:
         return [connected]
     if step in ("heights", "slice", "plate"):
         return [connected, tool]
-    if step in ("picking", "dish"):
+    if step in ("picking", *ASIDE):
         return [connected, tool,
                 (facts.numbered, "Number the slice first.", "slice"),
                 (facts.plate_aligned, "Align the plate first.", "plate")]

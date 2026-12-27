@@ -1047,12 +1047,13 @@ Connect › Deck › Tip › Heights › Slice (Slice: the Overview card's first
 and match, the Grid card's first numbering). Slice done says "Add water to the
 dish." and goes on to Plate (the plate's corners centered, a well tried), Plate
 done to Picking (`_go_on`, only as a step becomes done on its own page). Two
-pages are on no bar (`steps.ASIDE`), nothing but their own Back leaving them:
-Dish (Move dish), opened from Picking paused and going back to it, and Manual
-(the hand controls: Liquid, Frames), opened from any page by the Manual button
-over the picture, beside STOP, and going back to that page, needing only the
-robot connected; only from Picking is the picture checked on the way back.
-STOP (and Esc) is over the picture on every page. Picking, paused, offers Well-plate calibration, Dish
+pages are apart from the steps. Manual (the hand controls: Liquid, Frames) is
+the top bar's last tab, beside Picking (`steps.MANUAL`, `STAGES`), opened from
+any page at any time, left by any tab or its Back (to the page it was opened
+from), needing only the robot connected; opened from Picking, the picture is
+checked when Picking is shown next. Dish (Move dish) is on no bar
+(`steps.ASIDE`), opened from Picking paused and going back to it, nothing but
+its own way leaving it. STOP (and Esc) is over the picture on every page. Picking, paused, offers Well-plate calibration, Dish
 calibration and Manual, any or none, then Continue, which only then asks the
 cuboid to pick next (the rules' choice first) and the well it goes into
 (`_ContinueDialog`, `Rig.start_from`). Back from Manual the microscope's picture
