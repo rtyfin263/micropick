@@ -25,6 +25,7 @@ from ..hardware import labware, robot_clock, tips
 from ..hardware.camera import CameraManager
 from ..hardware.protocols import (
     lights_on,
+    move_to,
     prepare_to_aspirate,
     require_ok,
     set_lights,
@@ -34,7 +35,18 @@ from ..hardware.robot_lease import RobotLease
 from ..workflows import manual as moves
 from ..workflows.jog import JogController, Reached
 from ..workflows.motion import Motion
-from . import calibration, deck, focus, limits, manual_tip, plate, surface, tool
+from . import (
+    approach,
+    calibration,
+    cut,
+    deck,
+    focus,
+    limits,
+    manual_tip,
+    plate,
+    surface,
+    tool,
+)
 from .calibration import CalibrationRefused, PixelToRobot
 from .store import Placement, SliceState, save_state
 
@@ -393,7 +405,7 @@ class Rig:
         xy = surface.over(self.state, device, pixel_map, size)
         z = surface.surface(self.state, device) + surface.ABOVE_MM
         self._checked((*xy, z))
-        return Reached(tuple(self.motion.tip_to(xy, z)),
+        return Reached(tuple(self._tip_to(xy, z)),
                        f"Over the {deck.NAMES[device].lower()}.")
 
     def step_z(self, sign: int, mm: float) -> Reached:
@@ -639,6 +651,81 @@ class Rig:
 
     # -- moves ---------------------------------------------------------------
 
+    def _tip_to(self, xy, z: float) -> np.ndarray:
+        """`Motion.tip_to`, the way down slowing as it nears `z`
+        (`approach`): at the robot's speed to `approach.FAR_MM` over it,
+        then `_down_to`. Returns the pose reached."""
+        z = float(self.motion.reachable((*xy, z))[2])
+        reached = self.motion.tip_to(xy, z + approach.FAR_MM)
+        if reached[2] - z < approach.TOL_MM:
+            return reached
+        return self._down_to(z)
+
+    def _to_height(self, z: float) -> np.ndarray:
+        """`Motion.to_height`, down slowing as it nears `z`."""
+        return self._down_to(float(self.motion.reachable(
+            (*self.pose()[:2], z))[2]))
+
+    def _down_to(self, z: float) -> np.ndarray:
+        """Straight down where the tool stands to `z`, in the moves of
+        `approach.segments`; up, one move (`Motion.to_height`). Returns the
+        pose reached."""
+        x, y, now = (float(v) for v in xyz(self.api))
+        if z >= now:
+            return self.motion.to_height(z)
+        reached = np.array((x, y, now))
+        for height, speed in approach.segments(now, z):
+            reached = move_to(self.api, (x, y, height), min_z_height=1.0,
+                              force_direct=True, speed=speed)
+        return reached
+
+    # -- cutting a cuboid free (`cut`, SLICE_PLAN §9) --------------------------
+
+    def cut_settings(self) -> cut.Settings:
+        state = self.state
+        return cut.Settings(thickness_mm=state.slice_thickness_mm,
+                            layer_mm=state.cut_layer_mm,
+                            wiggle_mm=state.cut_wiggle_mm,
+                            press_mm=state.cut_press_mm,
+                            speed_mm_s=state.cut_speed_mm_s,
+                            lift_mm=state.cut_lift_mm)
+
+    def cut_free(self, xy, *, cancel: threading.Event) -> Reached:
+        """The L's corner to `xy` (a cuboid's bottom right) over the slice,
+        slowing down to its top, then the layers of `cut.plan` to just
+        under the membrane (the calibration's height: the blade is sharp on
+        the membrane) and `lift_mm` up. Stopped or failed, the tool goes
+        straight up, slowly first. **Moves the tool down.**"""
+        if self.tip.attached is not True:
+            raise SliceRefused("Put the tool on first.")
+        membrane = self.state.map_z_mm
+        if membrane is None:
+            raise SliceRefused("Calibrate first: the membrane is at the "
+                               "calibration's height.")
+        settings = self.cut_settings()
+        top = membrane + settings.thickness_mm
+        moves = cut.plan(xy, membrane, settings)
+        for pose in ((*xy, top), *((m.x, m.y, m.z) for m in moves)):
+            self._checked(pose)
+        done = False
+        try:
+            self._tip_to(xy, top)
+            for move in moves:
+                if cancel.is_set():
+                    raise SliceRefused("Stopped. The tool is raised.")
+                move_to(self.api, (move.x, move.y, move.z), min_z_height=1.0,
+                        force_direct=True, speed=move.speed)
+            done = True
+        finally:
+            if not done:
+                try:
+                    self.motion.rise(slowly=True)
+                except Exception as exc:             # noqa: BLE001
+                    log.warning("could not raise the tool: %s", exc)
+        bottom = membrane - settings.press_mm
+        return self._reached(f"Cut down to Z {bottom:.2f}, raised "
+                             f"{settings.lift_mm:g} mm.")
+
     def _checked(self, pose) -> None:
         problem = self.motion.refused(pose)
         if problem:
@@ -650,7 +737,7 @@ class Rig:
             raise SliceRefused("Aspirate first.")
         x, y, z = self.aspirated_at
         self._checked((x, y, z + RETURN_ABOVE_MM))
-        return Reached(tuple(self.motion.tip_to((x, y), z + RETURN_ABOVE_MM)),
+        return Reached(tuple(self._tip_to((x, y), z + RETURN_ABOVE_MM)),
                        "Back over the aspirate point.")
 
     def to_sample(self) -> Reached:
@@ -658,7 +745,7 @@ class Rig:
         if sample is None:
             raise SliceRefused("Save a sample position first.")
         self._checked(sample)
-        return Reached(tuple(self.motion.tip_to(sample[:2], sample[2])),
+        return Reached(tuple(self._tip_to(sample[:2], sample[2])),
                        "At the sample.")
 
     def save_sample(self) -> Reached:
@@ -714,12 +801,21 @@ class Rig:
         if problem:
             raise SliceRefused(problem)
         self._checked(pose)
-        return Reached(tuple(self.motion.tip_to(pose[:2], pose[2])),
+        return Reached(tuple(self._tip_to(pose[:2], pose[2])),
                        "At the overview position.")
 
     def to_well(self, labware_id: str, well: str, offset) -> Reached:
-        self.motion.to_well(labware_id, well, "top", offset)
+        self._to_well_top(labware_id, well, offset)
         return self._reached(f"Over {well}.")
+
+    def _to_well_top(self, labware_id: str, well: str, offset) -> None:
+        """Over a well by the robot's own path (it knows how tall the
+        labware it crosses is), `approach.FAR_MM` higher, then down the
+        rest slowing (`_down_to`)."""
+        x, y, z = (float(v) for v in offset)
+        self.motion.to_well(labware_id, well, "top",
+                            (x, y, z + approach.FAR_MM))
+        self._down_to(float(self.pose()[2]) - approach.FAR_MM)
 
     # -- a plate as put down (`plate`) -----------------------------------------
 
@@ -747,9 +843,9 @@ class Rig:
         drawing has it, `plate.APPROACH_MM` over its top, the well offset's
         x and y added: near enough to center by hand."""
         well = plate.corners(definition)[which]
-        self.motion.to_well(labware_id, well, "top",
-                            (float(offset[0]), float(offset[1]),
-                             plate.APPROACH_MM))
+        self._to_well_top(labware_id, well,
+                          (float(offset[0]), float(offset[1]),
+                           plate.APPROACH_MM))
         return self._reached(f"Over {well}. Center the holder over it.")
 
     def mark_corner(self, slot: int, definition, which: int) -> Reached:
@@ -809,7 +905,7 @@ class Rig:
         xy = plate.target(found, plate.nominal(definition, slot, well))
         z = found.rim_z + float(above_rim_mm)
         self._checked((*xy, z))
-        return Reached(tuple(self.motion.tip_to(tuple(xy), z)),
+        return Reached(tuple(self._tip_to(tuple(xy), z)),
                        f"Over {well}.")
 
     def replace_plate(self, slot: int, definition, next_well: str) -> None:
@@ -916,7 +1012,7 @@ class Rig:
         for z in zs:
             if cancel.is_set():
                 raise CalibrationRefused("Stopped. The tool is back.")
-            self.motion.to_height(z)
+            self._to_height(z)
             frame = self._frame_at(camera, FOCUS_SETTLE_S)
             scores.append(score(frame))
         best, inside = focus.best_height(zs, scores)
@@ -928,12 +1024,12 @@ class Rig:
                 f"looked at, near Z {best:.2f}. The tool is back: bring it "
                 f"near the focus by hand, then try again.")
         # From above, as the steps came.
-        self.motion.to_height(best + focus.STEP_MM)
-        return best, self.motion.to_height(best)
+        self._to_height(best + focus.STEP_MM)
+        return best, self._to_height(best)
 
     def _back_to(self, start) -> None:
         try:
-            self.motion.to_height(float(start[2]))
+            self._to_height(float(start[2]))
         except Exception as exc:                 # noqa: BLE001
             log.warning("could not go back to the start: %s", exc)
 

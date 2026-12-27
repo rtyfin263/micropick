@@ -188,6 +188,16 @@ class SliceState(BaseModel):
     slice_before: str = ""
     slice_after: str = ""
 
+    # Cutting a cuboid free (`cut`): the slice's thickness, a layer, the
+    # cross worked in at each, the press under the membrane, the speed and
+    # the lift to drag at.
+    slice_thickness_mm: float = Field(default=0.4, gt=0.0, le=2.0)
+    cut_layer_mm: float = Field(default=0.05, gt=0.0, le=0.5)
+    cut_wiggle_mm: float = Field(default=0.02, ge=0.0, le=0.2)
+    cut_press_mm: float = Field(default=0.02, ge=0.0, le=0.1)
+    cut_speed_mm_s: float = Field(default=0.5, gt=0.0, le=5.0)
+    cut_lift_mm: float = Field(default=0.2, ge=0.0, le=1.0)
+
     # Each plate's placement, by slot (`plate`).
     placements: dict[str, Placement] = Field(default_factory=dict)
 

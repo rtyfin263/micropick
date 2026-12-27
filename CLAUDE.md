@@ -947,6 +947,15 @@ A click is the one move not at the travel height (`Motion.slide_to`): straight
 across at the tool's height, refused unless the tool is in the picture
 (`click_refusal`), so it never crosses the deck.
 
+Every move down of `Rig` slows near its end (`slices.approach`: the robot's
+speed to 5 mm over, 5 mm/s to 1 mm over, then 1 mm/s), through `Rig._tip_to`,
+`_to_height` and `_to_well_top`, never `Motion.tip_to` or `to_height` there
+directly; a jog step is not one. Cut (`slices.cut`, `Rig.cut_free`) puts the L's
+corner on the next cuboid's bottom right through the map and goes down from the
+slice's top in layers, each worked into the cut with a cross of small X and Y
+moves, never up and down, to just under the membrane (the calibration's Z,
+`map_z_mm`), then lifts a little to drag; stopped, the tool goes straight up.
+
 The tool's points are offsets from the robot's axis on the deck (`slices.tool`,
 the Tip page's Tool card), since the robot moves its axis. The axis is measured
 once where the microscope stands, with no tool on (`Rig.measure_axis`: the

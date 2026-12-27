@@ -1245,7 +1245,11 @@ class SliceWindow(QMainWindow):
         self.skip_button = secondary_button("Skip", box)
         self.skip_button.setToolTip("The next cuboid not picked.")
         self.skip_button.clicked.connect(self._skip_target)
-        for button in (self.find_here, self.skip_button):
+        self.cut_button = secondary_button("Cut", box)
+        self.cut_button.setToolTip("Cuts the next cuboid free down to the "
+                                   "membrane, then lifts the tool a little.")
+        self.cut_button.clicked.connect(self._cut_target)
+        for button in (self.find_here, self.skip_button, self.cut_button):
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             row.addWidget(button)
         row.addStretch(1)
@@ -2978,6 +2982,35 @@ class SliceWindow(QMainWindow):
         choice = self._choice()
         return None if choice is None else choice.target
 
+    def _cut_refusal(self, target) -> str:
+        """Why the next cuboid is not to be cut now, or ""."""
+        if target is None:
+            return "No cuboid to cut."
+        if not self._microscope_shown():
+            return "Show the microscope first."
+        if self.rig.tip.attached is not True:
+            return "Put the tool on first."
+        if self._microscope_map() is None:
+            return "Calibrate first."
+        if self.state.map_z_mm is None:
+            return "Calibrate again: the membrane's height is not known."
+        if self._blades_mounted_otherwise():
+            return "The blades do not point left and up. Check the tool."
+        return ""
+
+    def _cut_target(self) -> None:
+        """Cut: the L's corner on the next cuboid's bottom right, through
+        the map, then the layers down (`Rig.cut_free`)."""
+        target = self._next_target()
+        problem = self._cut_refusal(target)
+        if problem:
+            self.refuse(problem)
+            return
+        u, v = target.cell.corners[2]
+        xy = tuple(float(c) for c in self._microscope_map().robot(u, v))
+        self._run(self.rig.cut_free, f"cutting {target.name}", run=True,
+                  xy=xy)
+
     def _skip_target(self) -> None:
         target = self._next_target()
         if target is None:
@@ -3167,6 +3200,9 @@ class SliceWindow(QMainWindow):
                                   and self._gridding is None
                                   and not self._must_calibrate)
         self.skip_button.setEnabled(target is not None)
+        self.cut_button.setEnabled(free and not checking
+                                   and not self._must_calibrate
+                                   and not self._cut_refusal(target))
         self.plate_cal_button.setEnabled(not checking)
         self.dish_cal_button.setEnabled(
             free and not checking and self._moving is None

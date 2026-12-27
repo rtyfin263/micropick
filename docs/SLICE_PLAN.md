@@ -292,7 +292,9 @@ PTFE 膜碎片泡水後是透明的。可能的辨識方式依優先順序為偏
   - 已撿或標記為空的格子不算 cuboid。還沒有判斷格子裡有沒有組織的功能，所以 slice 邊緣外的空格要用 **Mark empty**（開啟後點畫面上的格子）標記，否則整片都在時沒有格子可撿。
 
 
-### 撿取動作（2026-12-27 討論定案，還沒寫程式，未上機）
+### 撿取動作（2026-12-27 討論定案，未上機）
+
+**已寫（2026-12-27）**：越近越慢（`slices/approach.py`，`Rig._tip_to`、`_to_height`、`_to_well_top`：Rig 所有往下的移動，含 Find focus 的每一步、Tool to A1／H12、Go to the well、表面、總覽位置；手動的 jog 步不算），下刀第 2–5 步（`slices/cut.py`，`Rig.cut_free`，Picking 卡片的 **Cut** 按鈕：L 角對到下一顆的右下角，經顯微鏡的 map；膜面用 Calibrate 時的 Z `map_z_mm`；停止或失敗時工具直接往上，前段慢速）。設定存在 `slices.json`：`slice_thickness_mm`、`cut_layer_mm`、`cut_wiggle_mm`、`cut_press_mm`、`cut_speed_mm_s`、`cut_lift_mm`，畫面上還沒有欄位。第 1 步（下刀前重新找線）和第 6 步以後還沒寫。
 
 取代 §6 Block 3、5、8 原本的想法（每層 100 µm、不碰膜、預吸培養液）。所有數字都放設定，不寫死，上機後再調。
 

@@ -628,6 +628,31 @@ def test_the_overview_names_the_cuboids_over_the_whole_slice(
     assert window.state.placements["5"].turn_deg == 0.0   # still aligned
     assert window.target_line.text().startswith(
         f"Next: {asked['cells'][3]} · chosen")
+    # Cut: the corner on the chosen cuboid's bottom right through the map,
+    # down to just under the membrane, then lifted a little.
+    window.state.map_z_mm = None
+    window._refresh()
+    assert not window.cut_button.isEnabled()
+
+    from micropick.slices.calibration import PixelToRobot
+    pixel_map = PixelToRobot(((0.004, 0.0, 200.0), (0.0, 0.004, 150.0)))
+    window._microscope_map = lambda: pixel_map
+    window.state.map_z_mm = 70.0
+    window._refresh()
+    assert window.cut_button.isEnabled()
+    said = []
+    window.refuse = said.append
+    window.cut_button.click()
+    _until(app, lambda: window._worker is None, timeout=20.0)
+    assert said == []
+    del window.refuse
+    assert window._pose[2] == pytest.approx(70.0 - 0.02 + 0.2, abs=0.01)
+    u, v = next(cell for cell in window._grid.cells
+                if window._names.get(cell.name) == asked["cells"][3]
+                ).corners[2]
+    assert window._pose[:2] == pytest.approx(tuple(pixel_map.robot(u, v)),
+                                             abs=0.01)
+    del window._microscope_map
     window._chosen_cell = None
     assert window.dish_cal_button.isEnabled()
     window.dish_cal_button.click()
