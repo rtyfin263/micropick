@@ -912,3 +912,18 @@ def test_a_slice_is_named_with_the_slices_before_and_after(app, connected,
     assert window.state.slice_before == "S7"
     assert window.state.slice_after == ""
     assert window.slice_fields["slice_name"].text() == "S8"
+
+
+def test_manual_opens_from_any_page_and_goes_back_there(connected):
+    window = connected
+    window._show_step("deck")
+    assert window.manual_top.isEnabled() and not window.stop_button.isHidden()
+    window.manual_top.click()
+    assert window.step == "manual"
+    assert window.manual_back.text() == "Back to Deck"
+    assert not window.manual_line.isVisibleTo(window)   # Picking's check only
+    assert not window.manual_top.isEnabled()
+    window.stage_bar.chips[2].click()              # only back to Deck
+    assert window.step == "manual"
+    window.manual_back.click()
+    assert window.step == "deck"

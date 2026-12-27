@@ -5,9 +5,10 @@ steps of its own on a bar under it - Connect › Deck › Tip › Heights › Sl
 (the connection, the deck and folders, the tool and the microscope's map, the
 surfaces, then the slice's first overview and numbering); once done, water is
 added and Plate (the plate aligned, a well tried) follows, then Picking. Two
-pages are on no bar, opened from Picking while it is paused and going back
-to it (`ASIDE`): Dish (the dish moved and its shift measured) and Manual
-(the hand controls).
+pages are on no bar (`ASIDE`): Dish (the dish moved and its shift measured),
+opened from Picking while it is paused and going back to it, and Manual (the
+hand controls), opened from any page and going back to that one; it needs
+only the robot connected.
 
 A step's done mark and its first unmet need come from the facts each time
 (`state`), never from a visit, so that a run done by the program later can
@@ -94,11 +95,11 @@ def stage_of(step: str) -> str:
 def _needs(step: str, facts: Facts) -> list[tuple[bool, str, str]]:
     connected = (facts.connected, "Connect the robot first.", "connect")
     tool = (facts.tip_on is True, "Put the tool on first.", "tip")
-    if step in ("deck", "tip"):
+    if step in ("deck", "tip", "manual"):
         return [connected]
     if step in ("heights", "slice", "plate"):
         return [connected, tool]
-    if step in ("picking", *ASIDE):
+    if step in ("picking", "dish"):
         return [connected, tool,
                 (facts.numbered, "Number the slice first.", "slice"),
                 (facts.plate_aligned, "Align the plate first.", "plate")]

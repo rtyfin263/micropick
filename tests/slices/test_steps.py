@@ -69,7 +69,10 @@ def test_setup_then_the_plate_then_picking_which_is_never_done():
     assert first_open(aligned) == STEPS[-1] == "picking"
     for step in ASIDE:
         assert state(step, aligned).need == ""
-        assert state(step, numbered).need == "Align the plate first."
+    assert state("dish", numbered).need == "Align the plate first."
+    # Manual, from any page, needs only the robot.
+    assert state("manual", Facts(connected=True)).need == ""
+    assert state("manual", Facts()).need == "Connect the robot first."
 
 
 def test_each_page_is_under_its_stage():

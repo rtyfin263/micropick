@@ -482,7 +482,14 @@ class SliceWindow(QMainWindow):
         self.light_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.light_button.clicked.connect(self._toggle_lights)
         self.view.add_top_widget(self.light_button)
+        # Manual from any page, back to the page it was opened from.
+        self.manual_top = secondary_button("Manual")
+        self.manual_top.setToolTip("The hand controls, from any page.")
+        self.manual_top.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.manual_top.clicked.connect(self._enter_manual)
+        self.view.add_top_widget(self.manual_top)
         self.stop_button = danger_button("STOP")
+        self.stop_button.setToolTip("Stops what the robot does (Esc).")
         self.stop_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.stop_button.clicked.connect(self._stop)
         self.view.add_top_widget(self.stop_button)
@@ -600,6 +607,8 @@ class SliceWindow(QMainWindow):
         self._photo_due: str | None = None
         self._photographing: Worker | None = None
         self._manual_check: Worker | None = None
+        # The page Manual was opened from, and goes back to.
+        self._manual_return = "picking"
         self._manual_check_due = False
         self._move_timer = QTimer(self)
         self._move_timer.setInterval(MOVE_LOOK_MS)
@@ -684,7 +693,9 @@ class SliceWindow(QMainWindow):
             self._refresh()
             return
         if self.step in ASIDE and not force:
-            self.refuse("Go back to Picking first.")
+            back = (self._manual_return if self.step == "manual"
+                    else "picking")
+            self.refuse(f"Go back to {TITLES[back]} first.")
             self._refresh()
             return
         self._step_chosen = True
@@ -1420,6 +1431,7 @@ class SliceWindow(QMainWindow):
         line = muted_label("Back to Picking checks the microscope's picture: "
                            "moved, the dish is calibrated again.", box)
         line.setWordWrap(True)
+        self.manual_line = line
         column.addWidget(line)
         row = QHBoxLayout()
         self.manual_back = primary_button("Back to Picking", box)
@@ -3712,8 +3724,19 @@ class SliceWindow(QMainWindow):
         self._refresh()
 
     def _enter_manual(self) -> None:
-        """Manual, from Picking paused: the microscope's picture kept, to
-        be looked at again on the way back."""
+        """Manual, from any page; from Picking the microscope's picture
+        kept, to be looked at again on the way back."""
+        if self.step == "manual":
+            return
+        if self._moving is not None:
+            self.refuse("Finish or cancel moving the dish first.")
+            return
+        self._manual_return = self.step
+        self.manual_back.setText(f"Back to {TITLES[self.step]}")
+        self.manual_line.setVisible(self.step == "picking")
+        if self.step != "picking":
+            self._show_step("manual")
+            return
         frame = None
         if self._microscope_shown() and self.camera is not None:
             ok, read = self.camera.read()
@@ -3726,8 +3749,11 @@ class SliceWindow(QMainWindow):
         self._show_step("manual")
 
     def _leave_manual(self) -> None:
-        """Back to Picking; the picture looked at again once the microscope
-        is shown."""
+        """Back to the page Manual was opened from; to Picking, the picture
+        looked at again once the microscope is shown."""
+        if self._manual_return != "picking":
+            self._show_step(self._manual_return, force=True)
+            return
         self._manual_check_due = True
         self._show_step("picking", force=True)
         if self.shown != "microscope":
@@ -4121,6 +4147,8 @@ class SliceWindow(QMainWindow):
         self.home_button.setEnabled(rig.api is not None
                                     and not rig.lease.busy)
         self.stop_button.setEnabled(self._worker is not None)
+        self.manual_top.setEnabled(self.step != "manual"
+                                   and self._moving is None)
         # The robot's answer, not the click: it is what the button shows.
         self.light_button.setChecked(rig.lights is True)
         self.light_button.setEnabled(rig.lights is not None
