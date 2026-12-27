@@ -3,6 +3,7 @@ opens on the first not done, a step whose need is not met is dimmed under
 its banner, and Next waits for the step to be done."""
 
 import json
+import math
 import os
 import time
 
@@ -652,6 +653,29 @@ def test_the_overview_names_the_cuboids_over_the_whole_slice(
                 ).corners[2]
     assert window._pose[:2] == pytest.approx(tuple(pixel_map.robot(u, v)),
                                              abs=0.01)
+    # Drag out: with every other cell counted empty, a short way up and
+    # left at the drag's speed.
+    assert window.drag_button.isEnabled()
+    held = window.state.slice_overview
+    before = list(held.skipped)
+    held.skipped[:] = [n for n in window._names.values()
+                       if n != asked["cells"][3]]
+    cut_at = window.rig.cut_at
+    window.refuse = said.append
+    window.drag_button.click()
+    _until(app, lambda: window._worker is None, timeout=20.0)
+    assert said == []
+    del window.refuse
+    assert window._pose[2] == pytest.approx(cut_at[2], abs=0.01)
+    assert 0.0 < math.dist(window._pose[:2], cut_at[:2]) <= 1.5
+    assert not window.drag_button.isEnabled()        # cut again first
+    held.skipped[:] = before
+    # Its settings fold away, kept as typed.
+    assert not window.pick_section.body.isVisible()
+    field = window.pick_fields["drag_max_mm"]
+    field.setValue(2.0)
+    field.editingFinished.emit()
+    assert window.state.drag_max_mm == 2.0
     del window._microscope_map
     window._chosen_cell = None
     assert window.dish_cal_button.isEnabled()

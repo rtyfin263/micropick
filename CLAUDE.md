@@ -955,6 +955,11 @@ corner on the next cuboid's bottom right through the map and goes down from the
 slice's top in layers, each worked into the cut with a cross of small X and Y
 moves, never up and down, to just under the membrane (the calibration's Z,
 `map_z_mm`), then lifts a little to drag; stopped, the tool goes straight up.
+Drag out (`slices.drag`, `Rig.drag_out`, only from where Cut left the tool)
+pushes it between the cell's left and up to the nearest spot the suction's reach
+from every cuboid left, its way and the blades' (`blade_mm` from the corner)
+crossing none, in the picture; none is a refusal. Their numbers are Pick
+settings, a `Section` folded at the start, each kept as typed.
 
 The tool's points are offsets from the robot's axis on the deck (`slices.tool`,
 the Tip page's Tool card), since the robot moves its axis. The axis is measured

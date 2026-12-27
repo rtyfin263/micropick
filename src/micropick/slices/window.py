@@ -43,7 +43,8 @@ from ..gui import keys as key_actions
 from ..gui.labware_kinds import catalogue, facts, kind
 from ..gui.theme import COLORS, SPACING
 from ..gui.theme.icons import icon
-from ..gui.theme.factory import (card, danger_button, heading, labeled,
+from ..gui.theme.factory import (Section, card, danger_button, heading,
+                                 labeled,
                                  muted_label, number_field, primary_button,
                                  reserve, scroll_column, secondary_button,
                                  select)
@@ -64,7 +65,7 @@ from ..gui.workers import Worker
 from ..hardware import devices
 from ..viz import overlays
 from ..workflows.jog import Reached
-from . import (address, calibration, cameras, manual_tip, plate, steps,
+from . import (address, calibration, cameras, drag, manual_tip, plate, steps,
                surface, tool)
 from .corner import Corner, find_corner
 from .grid import BENCH_MM_PER_PX, PITCHES_MM, Grid, GridNotFound, find_grid
@@ -492,7 +493,7 @@ class SliceWindow(QMainWindow):
                  "heights": (self._surface_card,),
                  "slice": (self._overview_card, self._grid_card),
                  "plate": (self._plate_card, self._well_card),
-                 "picking": (self._picking_card,),
+                 "picking": (self._picking_card, self._pick_settings_card),
                  "manual": (self._manual_card, self._liquid_card,
                             self._frames_card)}
         for step in (*STEPS, "manual"):
@@ -560,6 +561,8 @@ class SliceWindow(QMainWindow):
         self._must_calibrate = False
         # The cuboid chosen in Continue, by its slice name, over the rules'.
         self._chosen_cell: str | None = None
+        # The cuboid Cut was last made on, for Drag out.
+        self._cut_cell: str | None = None
         self._manual_check: Worker | None = None
         self._manual_check_due = False
         self._move_timer = QTimer(self)
@@ -1249,7 +1252,12 @@ class SliceWindow(QMainWindow):
         self.cut_button.setToolTip("Cuts the next cuboid free down to the "
                                    "membrane, then lifts the tool a little.")
         self.cut_button.clicked.connect(self._cut_target)
-        for button in (self.find_here, self.skip_button, self.cut_button):
+        self.drag_button = secondary_button("Drag out", box)
+        self.drag_button.setToolTip("Drags the cuboid cut to the nearest "
+                                    "clear spot up and left.")
+        self.drag_button.clicked.connect(self._drag_target)
+        for button in (self.find_here, self.skip_button, self.cut_button,
+                       self.drag_button):
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             row.addWidget(button)
         row.addStretch(1)
@@ -1283,6 +1291,43 @@ class SliceWindow(QMainWindow):
         row.addWidget(self.continue_button)
         column.addLayout(row)
         return box
+
+    # The picking actions' settings: (state field, label, span, decimals).
+    PICK_FIELDS = (
+        ("slice_thickness_mm", "Slice thickness, mm", (0.01, 2.0), 2),
+        ("cut_layer_mm", "Layer, mm", (0.01, 0.5), 2),
+        ("cut_wiggle_mm", "Wiggle, mm", (0.0, 0.2), 3),
+        ("cut_press_mm", "Press under the membrane, mm", (0.0, 0.1), 3),
+        ("cut_speed_mm_s", "Cutting speed, mm/s", (0.05, 5.0), 2),
+        ("cut_lift_mm", "Lift to drag, mm", (0.0, 1.0), 2),
+        ("drag_max_mm", "Drag at most, mm", (0.1, 5.0), 2),
+        ("drag_speed_mm_s", "Drag speed, mm/s", (0.05, 5.0), 2),
+        ("suction_reach_mm", "Suction reach, mm", (0.0, 5.0), 2),
+        ("blade_mm", "Blade length, mm", (0.0, 10.0), 2),
+    )
+
+    def _pick_settings_card(self) -> QWidget:
+        """The cut's and the drag's numbers, folded until opened; each kept
+        as it is typed (Enter or leaving the field)."""
+        section = Section("Pick settings", collapsed=True, parent=self)
+        grid = QGridLayout()
+        self.pick_fields = {}
+        for n, (name, text, span, decimals) in enumerate(self.PICK_FIELDS):
+            field = number_field(section, getattr(self.state, name), span,
+                                 decimals=decimals, step=10 ** -decimals)
+            field.editingFinished.connect(
+                lambda name=name, field=field: self._keep_pick_field(name,
+                                                                     field))
+            self.pick_fields[name] = field
+            grid.addWidget(labeled(text, field), n // 2, n % 2)
+        section.body.layout().addLayout(grid)
+        self.pick_section = section
+        return section
+
+    def _keep_pick_field(self, name: str, field) -> None:
+        if getattr(self.state, name) != field.value():
+            setattr(self.state, name, field.value())
+            self.rig._save()
 
     def _manual_card(self) -> QWidget:
         box = card(self)
@@ -3008,8 +3053,48 @@ class SliceWindow(QMainWindow):
             return
         u, v = target.cell.corners[2]
         xy = tuple(float(c) for c in self._microscope_map().robot(u, v))
+        self._cut_cell = target.name
         self._run(self.rig.cut_free, f"cutting {target.name}", run=True,
                   xy=xy)
+
+    def _drag_refusal(self) -> str:
+        if self.rig.cut_at is None:
+            return "Cut first."
+        if self._cut_cell is None or not isinstance(self._grid, Grid):
+            return "Find the grid again."
+        if self._microscope_map() is None:
+            return "Calibrate first."
+        return ""
+
+    def _drag_target(self) -> None:
+        """Drag out: the cuboid cut last to the nearest clear spot
+        (`drag.choose`), the tool moved by the same on the picture through
+        the map."""
+        problem = self._drag_refusal()
+        if problem:
+            self.refuse(problem)
+            return
+        held = self.state.slice_overview
+        gone = set(held.picked) | set(held.skipped) if held else set()
+        cell = next((c for c in self._grid.cells
+                     if self._names.get(c.name) == self._cut_cell), None)
+        if cell is None:
+            self.refuse(f"{self._cut_cell} is not in the grid shown.")
+            return
+        left = [c for c in self._grid.cells if c is not cell
+                and self._names.get(c.name) not in (None, *gone)]
+        pixel_map = self._microscope_map()
+        found = drag.choose(cell, left, self._size(), pixel_map.mm_per_px,
+                            self.state.cuboid_mm, self.rig.drag_settings())
+        if isinstance(found, str):
+            self.refuse(found)
+            return
+        start = np.array(found.start)
+        shift = (pixel_map.robot(*(start + found.shift))
+                 - pixel_map.robot(*start))
+        x, y, _z = self.rig.cut_at
+        self._run(self.rig.drag_out, f"dragging {self._cut_cell}", run=True,
+                  xy=(x + float(shift[0]), y + float(shift[1])))
 
     def _skip_target(self) -> None:
         target = self._next_target()
@@ -3203,6 +3288,8 @@ class SliceWindow(QMainWindow):
         self.cut_button.setEnabled(free and not checking
                                    and not self._must_calibrate
                                    and not self._cut_refusal(target))
+        self.drag_button.setEnabled(free and not checking
+                                    and not self._drag_refusal())
         self.plate_cal_button.setEnabled(not checking)
         self.dish_cal_button.setEnabled(
             free and not checking and self._moving is None

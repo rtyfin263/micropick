@@ -40,6 +40,7 @@ from . import (
     calibration,
     cut,
     deck,
+    drag,
     focus,
     limits,
     manual_tip,
@@ -83,6 +84,8 @@ OVERVIEW_AT_MM = 0.05
 # The tool's end kept this far over the dish's top (the microscope's surface
 # and the dish's height) at the overview pose: the tool stays on throughout.
 DISH_CLEARANCE_MM = 5.0
+# The tool counts as where Cut left it this near it, mm.
+CUT_AT_TOL_MM = 0.05
 
 
 class SliceRefused(RuntimeError):
@@ -167,6 +170,9 @@ class Rig:
         self.tip = Tip(attached=None)
         self.lights: bool | None = None
         self.aspirated_at: tuple | None = None
+        # Where Cut left the tool, and where Drag out took it.
+        self.cut_at: tuple | None = None
+        self.dragged_to: tuple | None = None
         self._blown_out = False
         self._lock = threading.Lock()
 
@@ -266,6 +272,7 @@ class Rig:
         self.labware = {}
         self.tip = Tip(attached=None)
         self.aspirated_at = None
+        self.cut_at = self.dragged_to = None
 
     def pose(self) -> tuple[float, float, float]:
         return xyz(self.api)
@@ -723,8 +730,39 @@ class Rig:
                 except Exception as exc:             # noqa: BLE001
                     log.warning("could not raise the tool: %s", exc)
         bottom = membrane - settings.press_mm
-        return self._reached(f"Cut down to Z {bottom:.2f}, raised "
-                             f"{settings.lift_mm:g} mm.")
+        reached = self._reached(f"Cut down to Z {bottom:.2f}, raised "
+                                f"{settings.lift_mm:g} mm.")
+        self.cut_at = tuple(float(v) for v in reached.pose)
+        return reached
+
+    def drag_settings(self) -> drag.Settings:
+        state = self.state
+        return drag.Settings(max_mm=state.drag_max_mm,
+                             reach_mm=state.suction_reach_mm,
+                             speed_mm_s=state.drag_speed_mm_s,
+                             blade_mm=state.blade_mm)
+
+    def drag_out(self, xy) -> Reached:
+        """The tool straight across to `xy` at its height, at the drag's
+        speed: the cuboid cut last pushed out by the blades (`drag`). Only
+        from where Cut left the tool. **Moves the tool across.**"""
+        at = self.cut_at
+        pose = self.pose()
+        if at is None or max(abs(a - b) for a, b in zip(at, pose)) \
+                > CUT_AT_TOL_MM:
+            raise SliceRefused("Cut first.")
+        settings = self.drag_settings()
+        way = float(np.hypot(xy[0] - pose[0], xy[1] - pose[1]))
+        if way > settings.max_mm + CUT_AT_TOL_MM:
+            raise SliceRefused(f"A drag is {settings.max_mm:g} mm at most.")
+        self._checked((*xy, pose[2]))
+        reached = move_to(self.api, (float(xy[0]), float(xy[1]),
+                                     float(pose[2])),
+                          min_z_height=1.0, force_direct=True,
+                          speed=settings.speed_mm_s)
+        self.cut_at = None
+        self.dragged_to = tuple(float(v) for v in reached)
+        return Reached(self.dragged_to, f"Dragged {way:.2f} mm.")
 
     def _checked(self, pose) -> None:
         problem = self.motion.refused(pose)

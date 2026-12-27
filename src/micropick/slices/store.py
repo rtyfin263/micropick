@@ -197,6 +197,13 @@ class SliceState(BaseModel):
     cut_press_mm: float = Field(default=0.02, ge=0.0, le=0.1)
     cut_speed_mm_s: float = Field(default=0.5, gt=0.0, le=5.0)
     cut_lift_mm: float = Field(default=0.2, ge=0.0, le=1.0)
+    # Dragging it out (`drag`): how far at most, the needle's suction reach
+    # kept from every cuboid left, the speed, and the blades' length from the
+    # corner kept clear of them.
+    drag_max_mm: float = Field(default=1.5, gt=0.0, le=5.0)
+    suction_reach_mm: float = Field(default=1.2, ge=0.0, le=5.0)
+    drag_speed_mm_s: float = Field(default=0.2, gt=0.0, le=5.0)
+    blade_mm: float = Field(default=1.0, ge=0.0, le=10.0)
 
     # Each plate's placement, by slot (`plate`).
     placements: dict[str, Placement] = Field(default_factory=dict)
