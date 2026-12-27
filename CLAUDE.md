@@ -993,6 +993,18 @@ it, the drift kept for Pick up's regions (`Rig.cut_shift_px`); not found, nothin
 is cut. Their numbers are Pick settings, a `Section` folded at the start, each
 kept as typed.
 
+The steps of a pick are one sequence (`window.PICK_STEPS`: Cut, Drag out, Pick
+up, Wash, Pick up again, Into the well), and one Mode for all of it on the
+Picking card: Manual (each step by its button), Confirm (one button naming the
+step next, one step a press) and Auto (Run: one step after the other, cuboid
+after cuboid; Pause ends the step in hand first). The step next (`_phase`) is the
+one after the last made, whichever way it was made, never a visit. Auto picks up
+again from the middle of the one box the washing plate's count found, and
+stops, the step next kept, on anything for the operator: a refusal, a job failed
+or stopped (Esc), a pick-up not checked as picked, a count of none or more than
+one, no cuboid the rules choose, the plate not aligned or full (asked before a
+cut). A step that needs the microscope's picture waits for it to open.
+
 The tool's points are offsets from the robot's axis on the deck (`slices.tool`,
 the Tip page's Tool card), since the robot moves its axis. The axis is measured
 once where the microscope stands, with no tool on (`Rig.measure_axis`: the

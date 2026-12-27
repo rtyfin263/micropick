@@ -761,6 +761,28 @@ def test_the_overview_names_the_cuboids_over_the_whole_slice(
     assert window.rig.placement(int(slot), definition).next_well != well
     assert window.state.in_tip_ul == 0.0
     assert not window.deposit_button.isEnabled()
+    # Auto: the same cuboid once more, every step after the last by itself,
+    # to the well's photo; then no cuboid is left and it stops, said.
+    assert window._phase == "cut"
+    held.picked.remove(asked["cells"][3])
+    window._chosen_cell = asked["cells"][3]
+    rows = len(records.read())
+    window.mode_choice.setCurrentText("Auto")
+    assert window.step_button.text() == "Run"
+    window.refuse = said.append
+    window.step_button.click()
+    assert window._auto
+    _until(app, lambda: not window._auto and window._worker is None
+           and window._photographing is None, timeout=120.0)
+    del window.refuse
+    assert len(records.read()) == rows + 1
+    assert asked["cells"][3] in held.picked
+    assert window._phase == "cut"
+    assert len(said) == 1 and said[0]                # nothing left: said
+    window.mode_choice.setCurrentText("Confirm")
+    assert window.step_button.text() == "Cut"        # the step next
+    window.mode_choice.setCurrentText("Manual")
+    assert window.step_button.isHidden()
     monkeypatch.setattr(window_module, "open_mock_camera", open_camera)
     held.picked.remove(asked["cells"][3])
     held.skipped[:] = before

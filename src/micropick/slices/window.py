@@ -299,6 +299,14 @@ def alignment_words(size, found: Corner | None) -> str:
     return f"Corner {', '.join(parts)} of the middle · {tilt}"
 # The upper and lower cameras' pictures: no map, so a click moves nothing.
 LOOK_HELP = MOUSE_HELP[1:]
+# A pick's steps in order, each's button's words, and the one after it:
+# what Confirm does one at a time and Auto one after another.
+PICK_STEPS = ("cut", "drag", "pick", "wash", "repick", "deposit")
+STEP_WORDS = {"cut": "Cut", "drag": "Drag out", "pick": "Pick up",
+              "wash": "Wash", "repick": "Pick up again",
+              "deposit": "Into the well"}
+STEP_AFTER = dict(zip(PICK_STEPS, PICK_STEPS[1:] + PICK_STEPS[:1]))
+MODES = ("Manual", "Confirm", "Auto")
 # On the lower camera a double click picks up from the washing plate: it
 # does not fit the picture there.
 LOWER_HELP = ("Double-click   pick up there", "Wheel   zoom",
@@ -582,6 +590,13 @@ class SliceWindow(QMainWindow):
         # The cuboid in the tip, by its slice name, from Pick up to the well;
         # and the well's photo due once the upper camera is shown.
         self._carrying: str | None = None
+        # The pick's step next (`PICK_STEPS`), whichever way the last was
+        # made; Auto running, a pause asked for, a step waiting for the
+        # microscope's picture.
+        self._phase = "cut"
+        self._auto = False
+        self._pause_asked = False
+        self._phase_due = False
         self._photo_due: str | None = None
         self._photographing: Worker | None = None
         self._manual_check: Worker | None = None
@@ -1296,6 +1311,24 @@ class SliceWindow(QMainWindow):
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             row.addWidget(button)
         row.addStretch(1)
+        column.addLayout(row)
+        row = QHBoxLayout()
+        self.mode_choice = QComboBox(box)
+        self.mode_choice.addItems(MODES)
+        self.mode_choice.setToolTip(
+            "Manual: each step by its button. Confirm: the steps in order, "
+            "one a press. Auto: one after another, cuboid after cuboid.")
+        self.mode_choice.currentTextChanged.connect(
+            lambda _text: self._refresh())
+        row.addWidget(labeled("Mode", self.mode_choice))
+        self.step_button = primary_button("", box)
+        self.step_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.step_button.clicked.connect(self._step_pressed)
+        row.addWidget(self.step_button)
+        self.mode_line = muted_label("", box)
+        self.mode_line.setWordWrap(True)
+        reserve(self.mode_line)
+        row.addWidget(self.mode_line, 1)
         self.empty_switch = Switch("Mark empty", parent=box)
         self.empty_switch.setToolTip("A click on a cell counts it as empty, "
                                      "or as a cuboid again.")
@@ -1697,6 +1730,7 @@ class SliceWindow(QMainWindow):
     def _job_failed(self, reason: str) -> None:
         error = getattr(self._worker, "error", None)
         self._job_ended()
+        self._halt()
         self._target = None
         if self._moving == "upper":
             self._move_failed(reason)
@@ -2303,6 +2337,9 @@ class SliceWindow(QMainWindow):
         self._check_after_manual()
         self._count_washed()
         self._photograph_well()
+        if self._phase_due:
+            self._phase_due = False
+            QTimer.singleShot(0, self._do_phase)
         self._refresh()
 
     def _camera_failed(self, reason: str) -> None:
@@ -3157,6 +3194,7 @@ class SliceWindow(QMainWindow):
         looked = (None if frame is None else recheck.Target(
             frame, tuple(target.cell.corners), pixel_map))
         self._run(self.rig.cut_free, f"cutting {target.name}", run=True,
+                  then=lambda _result: self._advance("cut"),
                   xy=xy, camera=self.camera, target=looked)
 
     def _frame_of_grid(self):
@@ -3203,6 +3241,7 @@ class SliceWindow(QMainWindow):
         x, y, _z = self.rig.cut_at
         self._drag_shift_px = tuple(float(v) for v in found.shift)
         self._run(self.rig.drag_out, f"dragging {self._cut_cell}", run=True,
+                  then=lambda _result: self._advance("drag"),
                   xy=(x + float(shift[0]), y + float(shift[1])))
 
     def _pick_refusal(self) -> str:
@@ -3315,7 +3354,9 @@ class SliceWindow(QMainWindow):
         self._wash_count = found
         if found.n == 1:
             self.tell(found.said())
+            self._advance("wash")
         else:
+            self._halt()
             words = (f"{found.said()} The tool is over the middle. "
                      + ("Look at the blade." if found.n == 0 else
                         "Choose the cuboid by hand."))
@@ -3329,6 +3370,7 @@ class SliceWindow(QMainWindow):
     def _count_failed(self, reason: str) -> None:
         self._counting = None
         self.refuse(f"The cuboids were not counted: {reason}")
+        self._halt()
         self._refresh()
 
     def _wash_marks(self) -> list:
@@ -3345,6 +3387,109 @@ class SliceWindow(QMainWindow):
             thickness=4 if box in sized else 2)
             for box in found.boxes for x0, y0, x1, y1 in (box,)]
 
+    # -- Confirm and Auto: the steps in order -------------------------------
+
+    def _mode(self) -> str:
+        return self.mode_choice.currentText()
+
+    def _advance(self, done: str) -> None:
+        """`done` made, by its button or by the mode: the next step is the
+        one after it; Auto goes on to it unless a pause was asked for."""
+        self._phase = STEP_AFTER[done]
+        if not self._auto:
+            return
+        if self._pause_asked or self._mode() != "Auto":
+            self._halt("Paused.")
+            return
+        QTimer.singleShot(0, self._do_phase)
+
+    def _halt(self, words: str = "") -> None:
+        """Auto stops where it is; the step next stays."""
+        if self._auto and words:
+            self.tell(words)
+        self._auto = False
+        self._pause_asked = False
+        self._phase_due = False
+
+    def _step_pressed(self) -> None:
+        """Confirm: the step next, once. Auto: on, or a pause asked for (the
+        step in hand ends first)."""
+        if self._mode() == "Auto":
+            if self._auto:
+                self._pause_asked = True
+                self.tell("Pausing after this step.")
+                self._refresh()
+                return
+            self._auto = True
+            self._pause_asked = False
+        self._do_phase()
+
+    def _do_phase(self) -> None:
+        """The step next, as its button does it. One that needs the
+        microscope's picture waits for it to open; one refused stops Auto."""
+        phase = self._phase
+        if self._worker is not None or self._counting is not None \
+                or self._photographing is not None:
+            return
+        if phase in ("cut", "pick") and not self._microscope_shown():
+            self._phase_due = True
+            if self.shown != "microscope":
+                self._show_role("microscope")
+            return
+        if phase == "cut":
+            words = ("" if self._next_target() is not None
+                     else self.target_line.text() or "No cuboid to cut.")
+            words = words or self._plate_refusal()
+            if words:
+                self._halt()
+                self.refuse(words)
+                self._refresh()
+                return
+        handler = {"cut": self._cut_target, "drag": self._drag_target,
+                   "pick": self._pick_target, "wash": self._wash,
+                   "repick": self._repick_counted,
+                   "deposit": self._deposit}[phase]
+        handler()
+        if self._worker is None:                  # refused: said already
+            self._halt()
+        self._refresh()
+
+    def _repick_counted(self) -> None:
+        """Pick up again: the one cuboid the washing plate's count found,
+        from the middle of its box."""
+        found = self._wash_count
+        if found is None or found.n != 1:
+            self.refuse("Double-click the cuboid to pick it up again.")
+            return
+        x0, y0, x1, y1 = found.cuboids[0]
+        problem = self._repick_refusal()
+        if problem:
+            self.refuse(problem)
+            return
+        self._run(self.rig.repick, "picking up again", run=True,
+                  then=lambda _result: self._advance("repick"),
+                  u=(x0 + x1) / 2.0, v=(y0 + y1) / 2.0)
+
+    def _show_mode(self, free: bool) -> None:
+        mode = self._mode()
+        next_words = STEP_WORDS[self._phase]
+        self.step_button.setVisible(mode != "Manual")
+        if mode == "Auto":
+            self.step_button.setText("Pause" if self._auto else "Run")
+            self.step_button.setEnabled(not self._pause_asked and (
+                self._auto or free))
+            self.mode_line.setText(
+                (f"Running · {next_words}" if not self._pause_asked
+                 else "Pausing after this step.") if self._auto
+                else f"Next: {next_words}")
+        elif mode == "Confirm":
+            self.step_button.setText(next_words)
+            self.step_button.setEnabled(free)
+            self.mode_line.setText("One step a press.")
+        else:
+            self.mode_line.setText(f"Next: {next_words}")
+        self.mode_choice.setEnabled(not self._auto)
+
     def _double_clicked(self, u: float, v: float) -> None:
         """On the lower camera, while picking: the cuboid double-clicked
         (the middle of its box, else the spot itself) picked up again."""
@@ -3360,7 +3505,8 @@ class SliceWindow(QMainWindow):
         if problem:
             self.refuse(problem)
             return
-        self._run(self.rig.repick, "picking up again", run=True, u=u, v=v)
+        self._run(self.rig.repick, "picking up again", run=True,
+                  then=lambda _result: self._advance("repick"), u=u, v=v)
 
     def _repick_refusal(self) -> str:
         if self.rig.tip.attached is not True:
@@ -3376,6 +3522,10 @@ class SliceWindow(QMainWindow):
             return "Put the tool on first."
         if self.state.in_tip_ul <= 0:
             return "Pick a cuboid up first."
+        return self._plate_refusal()
+
+    def _plate_refusal(self) -> str:
+        """Why the plate cannot take a cuboid now, or ""."""
         if self.wells.chosen() is None:
             return "Put a plate on the deck first."
         slot, _labware_id, definition = self.wells.chosen()[:3]
@@ -3400,6 +3550,7 @@ class SliceWindow(QMainWindow):
                   plate_name=definition.display_name, cell=cell)
 
     def _deposited(self, slot) -> None:
+        self._phase = STEP_AFTER["deposit"]
         self._carrying = None
         self._wash_count = None
         held = next((definition for at_slot, _entry, definition
@@ -3410,6 +3561,7 @@ class SliceWindow(QMainWindow):
                 self.wells.choose(slot, following)
         deposit = self.rig.last_deposit
         if deposit is None or not deposit.photo:
+            self._advance("deposit")
             return
         if self.state.upper_offset_mm is None or held is None:
             log.warning("the upper camera's offset is not saved: the well's "
@@ -3456,6 +3608,7 @@ class SliceWindow(QMainWindow):
         self._photographing = None
         log.info("the well's photo: %s", path)
         self._show_role("microscope")
+        self._advance("deposit")
         self._refresh()
 
     def _photo_failed(self, reason: str) -> None:
@@ -3463,6 +3616,7 @@ class SliceWindow(QMainWindow):
         log.warning("the well's photo was not taken: %s", reason)
         self.refuse(f"The well's photo was not taken: {reason}")
         self._show_role("microscope")
+        self._advance("deposit")
         self._refresh()
 
     def _picked_up(self, name: str) -> None:
@@ -3479,7 +3633,9 @@ class SliceWindow(QMainWindow):
                 if self._chosen_cell == name:
                     self._chosen_cell = None
                 self.rig._save()
+            self._advance("pick")
             return
+        self._halt()
         words = ("Not checked: no picture before the cut. Look at the slice."
                  if verdict is None else verdict.said)
         box = QMessageBox(QMessageBox.Icon.Information, "Check the slice",
@@ -3688,6 +3844,8 @@ class SliceWindow(QMainWindow):
                                     and not self._wash_refusal())
         self.deposit_button.setEnabled(free and self._photographing is None
                                        and not self._deposit_refusal())
+        self._show_mode(free and self._counting is None
+                        and self._photographing is None)
         self.plate_cal_button.setEnabled(not checking)
         self.dish_cal_button.setEnabled(
             free and not checking and self._moving is None
