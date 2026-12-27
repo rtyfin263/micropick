@@ -641,6 +641,9 @@ def test_the_overview_names_the_cuboids_over_the_whole_slice(
     window.state.map_z_mm = 70.0
     window._refresh()
     assert window.cut_button.isEnabled()
+    # The pictures for the pick-up's check, as `read` shows them here.
+    window.camera.read_after = (
+        lambda t, skip=0, timeout=2.0: frames["microscope"].copy())
     said = []
     window.refuse = said.append
     window.cut_button.click()
@@ -669,6 +672,29 @@ def test_the_overview_names_the_cuboids_over_the_whole_slice(
     assert window._pose[2] == pytest.approx(cut_at[2], abs=0.01)
     assert 0.0 < math.dist(window._pose[:2], cut_at[:2]) <= 1.5
     assert not window.drag_button.isEnabled()        # cut again first
+    # Pick up: aspirated at the pick-up's own flow, risen, and the pictures
+    # compared; picked, the cuboid is out of the slice.
+    from micropick.slices import check
+    assert window.rig.before_cut is not None
+    looked = {}
+
+    def compare(before, after, regions, name):
+        looked.update(regions=regions, name=name)
+        return check.Verdict(check.PICKED, f"{name} picked up.")
+
+    monkeypatch.setattr(check, "compare", compare)
+    assert window.pick_button.isEnabled()
+    window.refuse = said.append
+    window.pick_button.click()
+    _until(app, lambda: window._worker is None, timeout=20.0)
+    assert said == []
+    del window.refuse
+    assert looked["name"] == asked["cells"][3]
+    assert looked["regions"].neighbors == {}         # all counted empty
+    assert asked["cells"][3] in held.picked
+    assert window.state.in_tip_ul == pytest.approx(5.0)
+    assert not window.pick_button.isEnabled()
+    held.picked.remove(asked["cells"][3])
     held.skipped[:] = before
     # Its settings fold away, kept as typed.
     assert not window.pick_section.body.isVisible()

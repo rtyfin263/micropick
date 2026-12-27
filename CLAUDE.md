@@ -958,7 +958,14 @@ moves, never up and down, to just under the membrane (the calibration's Z,
 Drag out (`slices.drag`, `Rig.drag_out`, only from where Cut left the tool)
 pushes it between the cell's left and up to the nearest spot the suction's reach
 from every cuboid left, its way and the blades' (`blade_mm` from the corner)
-crossing none, in the picture; none is a refusal. Their numbers are Pick
+crossing none, in the picture; none is a refusal. Pick up (`slices.check`,
+`Rig.pick_up`, only from where Drag out left it) aspirates at its own volume and
+flow (5 µl, 10 µl/s, not Manual pick's), rises slowly out of the liquid, then to
+the travel height, and compares the microscope's picture taken before the cut
+(the tool at the travel height) with the one now: only what changed in the cell,
+the spot dragged to and the neighbors, no tissue recognized. The cuboid still at
+the spot is aspirated again there, `pick_retries` (2) times at most; picked, its
+name is picked; anything else is said in a box, not modal. Their numbers are Pick
 settings, a `Section` folded at the start, each kept as typed.
 
 The tool's points are offsets from the robot's axis on the deck (`slices.tool`,

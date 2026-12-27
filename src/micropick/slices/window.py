@@ -65,8 +65,8 @@ from ..gui.workers import Worker
 from ..hardware import devices
 from ..viz import overlays
 from ..workflows.jog import Reached
-from . import (address, calibration, cameras, drag, manual_tip, plate, steps,
-               surface, tool)
+from . import (address, calibration, cameras, check, drag, manual_tip, plate,
+               steps, surface, tool)
 from .corner import Corner, find_corner
 from .grid import BENCH_MM_PER_PX, PITCHES_MM, Grid, GridNotFound, find_grid
 from .overview import (OVERLAP_SEARCH_MM, TURNED_DEG, UNSURE_CELLS,
@@ -563,6 +563,8 @@ class SliceWindow(QMainWindow):
         self._chosen_cell: str | None = None
         # The cuboid Cut was last made on, for Drag out.
         self._cut_cell: str | None = None
+        # The drag's shift on the picture, for Pick up's look at the spot.
+        self._drag_shift_px: tuple[float, float] | None = None
         self._manual_check: Worker | None = None
         self._manual_check_due = False
         self._move_timer = QTimer(self)
@@ -1256,8 +1258,12 @@ class SliceWindow(QMainWindow):
         self.drag_button.setToolTip("Drags the cuboid cut to the nearest "
                                     "clear spot up and left.")
         self.drag_button.clicked.connect(self._drag_target)
+        self.pick_button = secondary_button("Pick up", box)
+        self.pick_button.setToolTip("Aspirates the cuboid dragged out, then "
+                                    "checks the picture.")
+        self.pick_button.clicked.connect(self._pick_target)
         for button in (self.find_here, self.skip_button, self.cut_button,
-                       self.drag_button):
+                       self.drag_button, self.pick_button):
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             row.addWidget(button)
         row.addStretch(1)
@@ -1304,6 +1310,11 @@ class SliceWindow(QMainWindow):
         ("drag_speed_mm_s", "Drag speed, mm/s", (0.05, 5.0), 2),
         ("suction_reach_mm", "Suction reach, mm", (0.0, 5.0), 2),
         ("blade_mm", "Blade length, mm", (0.0, 10.0), 2),
+        ("pick_volume_ul", "Pick-up volume, µl", (0.1, 50.0), 1),
+        ("pick_flow_ul_s", "Pick-up flow, µl/s", (0.1, 300.0), 1),
+        ("pick_rise_mm", "Rise slowly to, mm over", (0.0, 20.0), 1),
+        ("pick_rise_speed_mm_s", "Slow rise, mm/s", (0.05, 5.0), 2),
+        ("pick_retries", "Tries again", (0, 5), 0),
     )
 
     def _pick_settings_card(self) -> QWidget:
@@ -1325,8 +1336,11 @@ class SliceWindow(QMainWindow):
         return section
 
     def _keep_pick_field(self, name: str, field) -> None:
-        if getattr(self.state, name) != field.value():
-            setattr(self.state, name, field.value())
+        value = field.value()
+        if isinstance(getattr(self.state, name), int):
+            value = round(value)
+        if getattr(self.state, name) != value:
+            setattr(self.state, name, value)
             self.rig._save()
 
     def _manual_card(self) -> QWidget:
@@ -3054,8 +3068,9 @@ class SliceWindow(QMainWindow):
         u, v = target.cell.corners[2]
         xy = tuple(float(c) for c in self._microscope_map().robot(u, v))
         self._cut_cell = target.name
+        self._drag_shift_px = None
         self._run(self.rig.cut_free, f"cutting {target.name}", run=True,
-                  xy=xy)
+                  xy=xy, camera=self.camera)
 
     def _drag_refusal(self) -> str:
         if self.rig.cut_at is None:
@@ -3093,8 +3108,76 @@ class SliceWindow(QMainWindow):
         shift = (pixel_map.robot(*(start + found.shift))
                  - pixel_map.robot(*start))
         x, y, _z = self.rig.cut_at
+        self._drag_shift_px = tuple(float(v) for v in found.shift)
         self._run(self.rig.drag_out, f"dragging {self._cut_cell}", run=True,
                   xy=(x + float(shift[0]), y + float(shift[1])))
+
+    def _pick_refusal(self) -> str:
+        if self.rig.dragged_to is None:
+            return "Drag out first."
+        if self._cut_cell is None:
+            return "Cut first."
+        return ""
+
+    def _pick_regions(self) -> check.Regions | None:
+        """The cuboid's cell, the spot it was dragged to and its neighbors
+        left, on the grid shown; None without them."""
+        if not isinstance(self._grid, Grid) or self._drag_shift_px is None:
+            return None
+        cell = next((c for c in self._grid.cells
+                     if self._names.get(c.name) == self._cut_cell), None)
+        if cell is None:
+            return None
+        held = self.state.slice_overview
+        gone = set(held.picked) | set(held.skipped) if held else set()
+        row, col = picking.row_col(self._cut_cell)
+        neighbors = {}
+        for other in self._grid.cells:
+            name = self._names.get(other.name)
+            if name in (None, self._cut_cell, *gone):
+                continue
+            r, c = picking.row_col(name)
+            if max(abs(r - row), abs(c - col)) == 1:
+                neighbors[name] = tuple(other.corners)
+        dx, dy = self._drag_shift_px
+        spot = tuple((u + dx, v + dy) for u, v in cell.corners)
+        return check.Regions(tuple(cell.corners), spot, neighbors)
+
+    def _pick_target(self) -> None:
+        """Pick up: aspirate the cuboid dragged out, rise, and the
+        microscope's picture before the cut against the one now
+        (`Rig.pick_up`)."""
+        problem = self._pick_refusal()
+        if problem:
+            self.refuse(problem)
+            return
+        name = self._cut_cell
+        camera = self.camera if self._microscope_shown() else None
+        self._run(self.rig.pick_up, f"picking up {name}", run=True,
+                  then=lambda _result: self._picked_up(name), camera=camera,
+                  regions=self._pick_regions(), name=name)
+
+    def _picked_up(self, name: str) -> None:
+        """Picked: the cuboid counted out of the slice. Not checked, or
+        anything else: said in a box, picking paused for the operator."""
+        verdict = self.rig.pick_verdict
+        self._cut_cell = None
+        self._drag_shift_px = None
+        held = self.state.slice_overview
+        if verdict is not None and verdict.kind == check.PICKED:
+            if held is not None and name not in held.picked:
+                held.picked.append(name)
+                if self._chosen_cell == name:
+                    self._chosen_cell = None
+                self.rig._save()
+            return
+        words = ("Not checked: no picture before the cut. Look at the slice."
+                 if verdict is None else verdict.said)
+        box = QMessageBox(QMessageBox.Icon.Information, "Check the slice",
+                          words, QMessageBox.StandardButton.Ok, self)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        box.open()
+        self._pick_notice = box
 
     def _skip_target(self) -> None:
         target = self._next_target()
@@ -3290,6 +3373,8 @@ class SliceWindow(QMainWindow):
                                    and not self._cut_refusal(target))
         self.drag_button.setEnabled(free and not checking
                                     and not self._drag_refusal())
+        self.pick_button.setEnabled(free and not checking
+                                    and not self._pick_refusal())
         self.plate_cal_button.setEnabled(not checking)
         self.dish_cal_button.setEnabled(
             free and not checking and self._moving is None

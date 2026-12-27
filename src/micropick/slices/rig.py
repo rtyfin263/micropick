@@ -38,6 +38,7 @@ from ..workflows.motion import Motion
 from . import (
     approach,
     calibration,
+    check,
     cut,
     deck,
     drag,
@@ -86,6 +87,8 @@ OVERVIEW_AT_MM = 0.05
 DISH_CLEARANCE_MM = 5.0
 # The tool counts as where Cut left it this near it, mm.
 CUT_AT_TOL_MM = 0.05
+# How long a picture for the pick-up's check is waited for.
+CHECK_TIMEOUT_S = 10.0
 
 
 class SliceRefused(RuntimeError):
@@ -173,6 +176,10 @@ class Rig:
         # Where Cut left the tool, and where Drag out took it.
         self.cut_at: tuple | None = None
         self.dragged_to: tuple | None = None
+        # The microscope's picture before the cut, and what the pick-up
+        # last made of it (`check`).
+        self.before_cut: np.ndarray | None = None
+        self.pick_verdict: check.Verdict | None = None
         self._blown_out = False
         self._lock = threading.Lock()
 
@@ -273,6 +280,7 @@ class Rig:
         self.tip = Tip(attached=None)
         self.aspirated_at = None
         self.cut_at = self.dragged_to = None
+        self.before_cut = self.pick_verdict = None
 
     def pose(self) -> tuple[float, float, float]:
         return xyz(self.api)
@@ -697,12 +705,15 @@ class Rig:
                             speed_mm_s=state.cut_speed_mm_s,
                             lift_mm=state.cut_lift_mm)
 
-    def cut_free(self, xy, *, cancel: threading.Event) -> Reached:
+    def cut_free(self, xy, *, cancel: threading.Event,
+                 camera=None) -> Reached:
         """The L's corner to `xy` (a cuboid's bottom right) over the slice,
         slowing down to its top, then the layers of `cut.plan` to just
         under the membrane (the calibration's height: the blade is sharp on
         the membrane) and `lift_mm` up. Stopped or failed, the tool goes
-        straight up, slowly first. **Moves the tool down.**"""
+        straight up, slowly first. With `camera`, the picture before is
+        taken first, the tool at the travel height (`check`). **Moves the
+        tool down.**"""
         if self.tip.attached is not True:
             raise SliceRefused("Put the tool on first.")
         membrane = self.state.map_z_mm
@@ -715,7 +726,12 @@ class Rig:
         for pose in ((*xy, top), *((m.x, m.y, m.z) for m in moves)):
             self._checked(pose)
         done = False
+        self.before_cut = self.pick_verdict = None
         try:
+            if camera is not None:
+                self.motion.rise()
+                self.before_cut = self._frame_at(camera, SETTLE_S,
+                                                 CHECK_TIMEOUT_S)
             self._tip_to(xy, top)
             for move in moves:
                 if cancel.is_set():
@@ -763,6 +779,67 @@ class Rig:
         self.cut_at = None
         self.dragged_to = tuple(float(v) for v in reached)
         return Reached(self.dragged_to, f"Dragged {way:.2f} mm.")
+
+    def pick_settings(self) -> dict:
+        state = self.state
+        return {"volume": state.pick_volume_ul, "flow": state.pick_flow_ul_s,
+                "rise_mm": state.pick_rise_mm,
+                "rise_speed": state.pick_rise_speed_mm_s,
+                "retries": state.pick_retries}
+
+    def pick_up(self, *, cancel: threading.Event, camera=None,
+                regions: check.Regions | None = None,
+                name: str = "The cuboid") -> Reached:
+        """Steps 7 and 8: aspirate where Drag out left the tool, rise slowly
+        out of the liquid, then to the travel height; with `camera` and the
+        picture before the cut, the two compared (`check.compare`) and,
+        while the cuboid lies where it was dragged, down there again and
+        aspirated again, `pick_retries` times at most. What it made of it
+        is `pick_verdict` (None unchecked). **Moves the tool down.**"""
+        at = self.dragged_to
+        pose = self.pose()
+        if at is None or max(abs(a - b) for a, b in zip(at, pose)) \
+                > CUT_AT_TOL_MM:
+            raise SliceRefused("Drag out first.")
+        settings = self.pick_settings()
+        tries = 1 + int(settings["retries"])
+        verdict = None
+        self.pick_verdict = None
+        for n in range(tries):
+            if n:
+                if cancel.is_set():
+                    raise SliceRefused("Stopped. The tool is raised.")
+                self._checked(at)
+                self._tip_to(at[:2], at[2])
+            self.aspirate(settings["volume"], settings["flow"])
+            self._rise_out(settings["rise_mm"], settings["rise_speed"])
+            if camera is None or self.before_cut is None or regions is None:
+                break
+            after = self._frame_at(camera, SETTLE_S, CHECK_TIMEOUT_S)
+            verdict = check.compare(self.before_cut, after, regions, name)
+            log.info("pick-up %d of %d: %s", n + 1, tries, verdict.said)
+            if verdict.kind != check.MISSED:
+                break
+        self.dragged_to = None
+        if verdict is not None and verdict.kind == check.MISSED:
+            verdict = check.Verdict(check.MISSED,
+                                    f"{name} was not taken in after "
+                                    f"{tries} tries.")
+        self.pick_verdict = verdict
+        if verdict is None:
+            return self._reached(f"Aspirated {settings['volume']:g} µl.")
+        return self._reached(verdict.said if verdict.kind == check.PICKED
+                             else None)
+
+    def _rise_out(self, over_mm: float, speed: float) -> None:
+        """Straight up slowly to `over_mm` over the membrane (out of the
+        liquid), then to the travel height."""
+        x, y, z = (float(v) for v in xyz(self.api))
+        membrane = self.state.map_z_mm
+        if membrane is not None and z < membrane + over_mm:
+            move_to(self.api, (x, y, membrane + over_mm), min_z_height=1.0,
+                    force_direct=True, speed=speed)
+        self.motion.rise()
 
     def _checked(self, pose) -> None:
         problem = self.motion.refused(pose)
@@ -1190,9 +1267,10 @@ class Rig:
         if problem:
             raise limits.NeedsHand(problem)
 
-    def _frame_at(self, camera, settle_s: float):
+    def _frame_at(self, camera, settle_s: float, timeout: float = 2.0):
         time.sleep(settle_s)
-        return camera.read_after(time.monotonic(), skip=FRAMES_AFTER_SETTLING)
+        return camera.read_after(time.monotonic(), skip=FRAMES_AFTER_SETTLING,
+                                 timeout=timeout)
 
     def calibrate(self, camera, device: str, spacing_mm: float, *,
                   cancel: threading.Event) -> Reached:

@@ -204,6 +204,14 @@ class SliceState(BaseModel):
     suction_reach_mm: float = Field(default=1.2, ge=0.0, le=5.0)
     drag_speed_mm_s: float = Field(default=0.2, gt=0.0, le=5.0)
     blade_mm: float = Field(default=1.0, ge=0.0, le=10.0)
+    # Picking it up (`check`): the volume and flow rate (its own, not Manual
+    # pick's), how high over the membrane the tool rises slowly (out of the
+    # liquid) and at what speed, and how many times it is tried again.
+    pick_volume_ul: float = Field(default=5.0, gt=0.0, le=50.0)
+    pick_flow_ul_s: float = Field(default=10.0, gt=0.0, le=300.0)
+    pick_rise_mm: float = Field(default=3.0, ge=0.0, le=20.0)
+    pick_rise_speed_mm_s: float = Field(default=0.5, gt=0.0, le=5.0)
+    pick_retries: int = Field(default=2, ge=0, le=5)
 
     # Each plate's placement, by slot (`plate`).
     placements: dict[str, Placement] = Field(default_factory=dict)
