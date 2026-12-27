@@ -219,6 +219,11 @@ class SliceState(BaseModel):
     wash_volume_ul: float = Field(default=5.0, gt=0.0, le=50.0)
     wash_flow_ul_s: float = Field(default=10.0, gt=0.0, le=300.0)
     wash_wait_s: float = Field(default=1.0, ge=0.0, le=30.0)
+    # Picking it up again in the washing plate: the blade this high over its
+    # bottom (a cuboid is 0.4 mm high; the needle is higher). Then into the
+    # well this far under its rim.
+    repick_above_mm: float = Field(default=0.5, ge=0.1, le=10.0)
+    deposit_below_rim_mm: float = Field(default=1.0, ge=-5.0, le=10.0)
     # The cuboid model's file in `ml_models/`; "" for the first `.pt` there.
     cuboid_model: str = ""
 

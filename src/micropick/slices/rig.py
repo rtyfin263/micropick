@@ -46,6 +46,7 @@ from . import (
     limits,
     manual_tip,
     plate,
+    records,
     surface,
     tool,
 )
@@ -179,6 +180,7 @@ class Rig:
         # The microscope's picture before the cut, and what the pick-up
         # last made of it (`check`).
         self.before_cut: np.ndarray | None = None
+        self.last_deposit: records.Deposit | None = None
         self.pick_verdict: check.Verdict | None = None
         self._blown_out = False
         self._lock = threading.Lock()
@@ -842,11 +844,18 @@ class Rig:
     def wash_xy(self) -> tuple[float, float]:
         """The pose that puts the needle's mouth (the corner while it is
         not measured) over the lower camera's middle."""
+        if self.lower_map() is None:
+            raise SliceRefused("Calibrate the lower camera first.")
+        w, h = self.state.lower_map_resolution
+        return self.lower_xy(w / 2.0, h / 2.0)
+
+    def lower_xy(self, u: float, v: float) -> tuple[float, float]:
+        """The pose that puts the needle's mouth (the corner while it is
+        not measured) over pixel (u, v) of the lower camera."""
         pixel_map = self.lower_map()
         if pixel_map is None:
             raise SliceRefused("Calibrate the lower camera first.")
-        w, h = self.state.lower_map_resolution
-        xy = np.asarray(pixel_map.robot(w / 2.0, h / 2.0), dtype=float)
+        xy = np.asarray(pixel_map.robot(u, v), dtype=float)
         needle = tool.needle_from_corner(self.state)
         if needle is not None:
             xy = xy - needle
@@ -879,6 +888,68 @@ class Rig:
         finally:
             self.motion.rise(slowly=True)
         return self._reached("Washed. Counting the cuboids…")
+
+    # -- picked up again, into the well (SLICE_PLAN §9 steps 12 to 16) --------
+
+    def repick(self, u: float, v: float, *,
+               cancel: threading.Event) -> Reached:
+        """Step 13: the needle over pixel (u, v) of the lower camera (a
+        cuboid in the washing plate), slowing down to `repick_above_mm` over
+        its bottom, the pick-up's volume aspirated, the tool raised slowly.
+        **Moves the tool down.**"""
+        self._need_tip()
+        if self.state.lower_camera_slot is None:
+            raise SliceRefused("Put the lower camera on the deck first.")
+        xy = self.lower_xy(u, v)
+        z = self.state.lower_camera_surface_mm + self.state.repick_above_mm
+        self._checked((*xy, z))
+        settings = self.pick_settings()
+        self._tip_to(xy, z)
+        try:
+            if cancel.is_set():
+                raise SliceRefused("Stopped. The tool is raised.")
+            self.aspirate(settings["volume"], settings["flow"])
+        finally:
+            self.motion.rise(slowly=True)
+        return self._reached(f"Aspirated {settings['volume']:g} µl from the "
+                             f"washing plate.")
+
+    def deposit(self, slot: int, definition, plate_name: str, cell: str,
+                *, cancel: threading.Event) -> Reached:
+        """Steps 14 to 16: to the plate's next well as it lies
+        (`to_aligned_well`), `deposit_below_rim_mm` under its rim, all in the
+        tip out at the pick-up's flow, the tool raised slowly; the well
+        filled and the deposit written (`records`). **Moves the tool
+        down.**"""
+        self._need_tip()
+        if self.state.in_tip_ul <= 0:
+            raise SliceRefused("The tip is empty.")
+        held = self.placement(slot, definition)
+        well = held.next_well
+        if held.full or well is None:
+            raise SliceRefused("The plate is full. Replace it.")
+        self.to_aligned_well(slot, definition, well,
+                             -self.state.deposit_below_rim_mm)
+        try:
+            if cancel.is_set():
+                raise SliceRefused("Stopped. The tool is raised.")
+            self.dispense(self.state.in_tip_ul, self.state.pick_flow_ul_s)
+        finally:
+            self.motion.rise(slowly=True)
+        state = self.state
+        overview = state.slice_overview
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        name = overview.name if overview and overview.name else \
+            state.slice_name
+        self.last_deposit = records.Deposit(
+            time=records.Deposit.now(), slice=name,
+            slice_before=overview.before if overview else state.slice_before,
+            slice_after=overview.after if overview else state.slice_after,
+            cell=cell, slot=int(slot), plate=plate_name, well=well,
+            photo=f"well_{slot}_{well}_{name}_{cell}_{stamp}.png")
+        records.append(self.last_deposit)
+        following = self.well_filled(slot, definition, well)
+        return self._reached(f"{cell} into {well}. {following}".strip())
 
     def _rise_out(self, over_mm: float, speed: float) -> None:
         """Straight up slowly to `over_mm` over the membrane (out of the

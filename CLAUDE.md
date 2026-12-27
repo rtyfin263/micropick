@@ -974,8 +974,16 @@ bottom (the lower camera's surface): all in the tip out, a wait, in, a wait, out
 the tool raised slowly; then the lower camera is shown and the cuboid model
 counts there (boxes of a cuboid's size only; the stand-in in --mock or with no
 `.pt` in `ml_models/`, said). One is a toast; none or more is said in a box, the
-tool over the middle. Their numbers are Pick settings, a `Section` folded at the
-start, each kept as typed.
+tool over the middle. On the lower camera a double click does not fit the
+picture: while picking it picks up again there (`Rig.repick`: the needle over the
+middle of the box clicked in, else the spot, `repick_above_mm` over the bottom).
+Into the well (`Rig.deposit`) goes to the plate's next well as it lies, under its
+rim, lets all out, fills the well and writes a row of `outputs/slices/
+deposits.csv` (`slices.records`: the slice and its neighbors, the cell, the slot,
+the plate, the well, the photo's name); then the upper camera is shown, the
+photo saved under that name in the frames folder, and the microscope shown
+again. Their numbers are Pick settings, a `Section` folded at the start, each
+kept as typed.
 
 The tool's points are offsets from the robot's axis on the deck (`slices.tool`,
 the Tip page's Tool card), since the robot moves its axis. The axis is measured

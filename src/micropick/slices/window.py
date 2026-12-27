@@ -299,6 +299,10 @@ def alignment_words(size, found: Corner | None) -> str:
     return f"Corner {', '.join(parts)} of the middle · {tilt}"
 # The upper and lower cameras' pictures: no map, so a click moves nothing.
 LOOK_HELP = MOUSE_HELP[1:]
+# On the lower camera a double click picks up from the washing plate: it
+# does not fit the picture there.
+LOWER_HELP = ("Double-click   pick up there", "Wheel   zoom",
+              "Middle drag   pan")
 # A frame's file name starts with its camera's word; the microscope's
 # keeps "frame", as before there were three.
 FRAME_WORDS = {"microscope": "frame", "upper": "upper", "lower": "lower"}
@@ -450,6 +454,7 @@ class SliceWindow(QMainWindow):
         self.view.set_mouse_help(MOUSE_HELP)
         self.view.clicked.connect(self._picture_clicked)
         self.view.right_clicked.connect(lambda _u, _v: self._to_sample())
+        self.view.double_clicked.connect(self._double_clicked)
 
         self.gauge = TipGauge(capacity_ul=300.0)
         self.view.add_top_left_widget(self.gauge)
@@ -574,6 +579,11 @@ class SliceWindow(QMainWindow):
         self._count_due = False
         self._counting: Worker | None = None
         self._wash_count: wash.Count | None = None
+        # The cuboid in the tip, by its slice name, from Pick up to the well;
+        # and the well's photo due once the upper camera is shown.
+        self._carrying: str | None = None
+        self._photo_due: str | None = None
+        self._photographing: Worker | None = None
         self._manual_check: Worker | None = None
         self._manual_check_due = False
         self._move_timer = QTimer(self)
@@ -1276,8 +1286,13 @@ class SliceWindow(QMainWindow):
                                     "camera, in and out again, then counts "
                                     "the cuboids there.")
         self.wash_button.clicked.connect(self._wash)
+        self.deposit_button = secondary_button("Into the well", box)
+        self.deposit_button.setToolTip("The cuboid in the tip into the "
+                                       "plate's next well, then its photo.")
+        self.deposit_button.clicked.connect(self._deposit)
         for button in (self.find_here, self.skip_button, self.cut_button,
-                       self.drag_button, self.pick_button, self.wash_button):
+                       self.drag_button, self.pick_button, self.wash_button,
+                       self.deposit_button):
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             row.addWidget(button)
         row.addStretch(1)
@@ -1333,6 +1348,10 @@ class SliceWindow(QMainWindow):
         ("wash_volume_ul", "Wash volume, µl", (0.1, 50.0), 1),
         ("wash_flow_ul_s", "Wash flow, µl/s", (0.1, 300.0), 1),
         ("wash_wait_s", "Wash wait, s", (0.0, 30.0), 1),
+        ("repick_above_mm", "Pick up again over the bottom, mm", (0.1, 10.0),
+         2),
+        ("deposit_below_rim_mm", "Into the well under its rim, mm",
+         (-5.0, 10.0), 2),
     )
 
     def _pick_settings_card(self) -> QWidget:
@@ -2247,6 +2266,7 @@ class SliceWindow(QMainWindow):
         self._move_on()
         self._check_after_manual()
         self._count_washed()
+        self._photograph_well()
         self._refresh()
 
     def _camera_failed(self, reason: str) -> None:
@@ -2265,7 +2285,9 @@ class SliceWindow(QMainWindow):
 
     def _show_mouse_help(self, role: str) -> None:
         self.view.set_mouse_help(MOUSE_HELP if role == "microscope"
+                                 else LOWER_HELP if role == "lower"
                                  else LOOK_HELP)
+        self.view.double_click_fits = role != "lower"
 
     # -- keys ----------------------------------------------------------------
 
@@ -3270,10 +3292,120 @@ class SliceWindow(QMainWindow):
             thickness=4 if box in sized else 2)
             for box in found.boxes for x0, y0, x1, y1 in (box,)]
 
+    def _double_clicked(self, u: float, v: float) -> None:
+        """On the lower camera, while picking: the cuboid double-clicked
+        (the middle of its box, else the spot itself) picked up again."""
+        if self.role != "lower" or self.step != "picking":
+            return
+        found = self._wash_count
+        if found is not None:
+            for x0, y0, x1, y1 in found.boxes:
+                if x0 <= u <= x1 and y0 <= v <= y1:
+                    u, v = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+                    break
+        problem = self._repick_refusal()
+        if problem:
+            self.refuse(problem)
+            return
+        self._run(self.rig.repick, "picking up again", run=True, u=u, v=v)
+
+    def _repick_refusal(self) -> str:
+        if self.rig.tip.attached is not True:
+            return "Put the tool on first."
+        if self.rig.lower_map() is None:
+            return "Calibrate the lower camera first."
+        if self.state.in_tip_ul > 0:
+            return "The tip is not empty."
+        return ""
+
+    def _deposit_refusal(self) -> str:
+        if self.rig.tip.attached is not True:
+            return "Put the tool on first."
+        if self.state.in_tip_ul <= 0:
+            return "Pick a cuboid up first."
+        if self.wells.chosen() is None:
+            return "Put a plate on the deck first."
+        slot, _labware_id, definition = self.wells.chosen()[:3]
+        if self.rig.plate_fit(int(slot), definition) is None:
+            return "Align the plate first."
+        if self.rig.placement(int(slot), definition).full:
+            return "The plate is full. Replace it."
+        return ""
+
+    def _deposit(self) -> None:
+        """Into the well: the cuboid in the tip into the plate's next well
+        (`Rig.deposit`), then the well's photo with the upper camera."""
+        problem = self._deposit_refusal()
+        if problem:
+            self.refuse(problem)
+            return
+        slot, _labware_id, definition = self.wells.chosen()[:3]
+        cell = self._carrying or "?"
+        self._run(self.rig.deposit, f"putting {cell} into the well",
+                  run=True, then=lambda _result: self._deposited(slot),
+                  slot=int(slot), definition=definition,
+                  plate_name=definition.display_name, cell=cell)
+
+    def _deposited(self, slot) -> None:
+        self._carrying = None
+        self._wash_count = None
+        held = next((definition for at_slot, _entry, definition
+                     in self.rig.plates() if str(at_slot) == str(slot)), None)
+        if held is not None:
+            following = self.rig.placement(int(slot), held).next_well
+            if following is not None:
+                self.wells.choose(slot, following)
+        deposit = self.rig.last_deposit
+        if deposit is not None and deposit.photo:
+            self._photo_due = deposit.photo
+            if self.shown != "upper":
+                self._show_role("upper")
+            self._photograph_well()
+
+    def _photograph_well(self) -> None:
+        """The well's photo, once the upper camera is open after a
+        deposit, saved under the name its row has; then the microscope
+        shown again for the next cuboid."""
+        if (self._photo_due is None or self._photographing is not None
+                or self._opening is not None or self.camera is None
+                or self.role != "upper"):
+            return
+        name, self._photo_due = self._photo_due, None
+        camera, path = self.camera, self._frames_folder() / name
+
+        def take():
+            frame = camera.read_after(time.monotonic(), skip=2, timeout=10.0)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            ok, data = cv2.imencode(".png", frame)
+            if not ok:
+                raise OSError("the photo could not be encoded")
+            path.write_bytes(data.tobytes())
+            return path
+
+        worker = Worker(take, background=True, what="photographing the well")
+        worker.finished.connect(self._photographed)
+        worker.failed.connect(self._photo_failed)
+        self._photographing = worker
+        worker.start()
+
+    def _photographed(self, path) -> None:
+        self._photographing = None
+        log.info("the well's photo: %s", path)
+        self._show_role("microscope")
+        self._refresh()
+
+    def _photo_failed(self, reason: str) -> None:
+        self._photographing = None
+        log.warning("the well's photo was not taken: %s", reason)
+        self.refuse(f"The well's photo was not taken: {reason}")
+        self._show_role("microscope")
+        self._refresh()
+
     def _picked_up(self, name: str) -> None:
         """Picked: the cuboid counted out of the slice. Not checked, or
         anything else: said in a box, picking paused for the operator."""
         verdict = self.rig.pick_verdict
+        self._carrying = name
         self._cut_cell = None
         self._drag_shift_px = None
         held = self.state.slice_overview
@@ -3490,6 +3622,8 @@ class SliceWindow(QMainWindow):
                                     and not self._pick_refusal())
         self.wash_button.setEnabled(free and self._counting is None
                                     and not self._wash_refusal())
+        self.deposit_button.setEnabled(free and self._photographing is None
+                                       and not self._deposit_refusal())
         self.plate_cal_button.setEnabled(not checking)
         self.dish_cal_button.setEnabled(
             free and not checking and self._moving is None

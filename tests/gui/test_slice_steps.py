@@ -727,10 +727,34 @@ def test_the_overview_names_the_cuboids_over_the_whole_slice(
     assert window._wash_count.n == 1
     assert window.state.in_tip_ul == 0.0
     assert not window.wash_button.isEnabled()
+    assert not window.view.double_click_fits
+    # A double click in the cuboid's box picks it up again from its middle.
+    window.view.double_clicked.emit(2010.0, 1530.0)
+    _until(app, lambda: window._worker is None, timeout=20.0)
+    assert window.state.in_tip_ul == pytest.approx(5.0)
+    xy = window.rig.lower_xy(2020.0, 1520.0)
+    assert window.rig.aspirated_at[:2] == pytest.approx(xy, abs=0.01)
+    # Into the well: the plate's next one, the deposit written and the
+    # well's photo taken with the upper camera, then the microscope again.
+    from micropick.slices import records
+    slot, _id, definition = window.wells.chosen()[:3]
+    well = window.rig.placement(int(slot), definition).next_well
+    assert window.deposit_button.isEnabled()
+    window.refuse = said.append
+    window.deposit_button.click()
+    _until(app, lambda: window._worker is None, timeout=20.0)
+    _until(app, lambda: window._photographing is None
+           and window._photo_due is None and window.role == "microscope",
+           timeout=20.0)
+    assert said == []
+    del window.refuse
+    row = records.read()[-1]
+    assert (row.cell, row.well) == (asked["cells"][3], well)
+    assert (window._frames_folder() / row.photo).exists()
+    assert window.rig.placement(int(slot), definition).next_well != well
+    assert window.state.in_tip_ul == 0.0
+    assert not window.deposit_button.isEnabled()
     monkeypatch.setattr(window_module, "open_mock_camera", open_camera)
-    window._show_role("microscope")
-    _until(app, lambda: window._opening is None
-           and window.role == "microscope", timeout=20.0)
     held.picked.remove(asked["cells"][3])
     held.skipped[:] = before
     # Its settings fold away, kept as typed.
