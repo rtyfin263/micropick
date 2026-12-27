@@ -739,18 +739,25 @@ def test_the_overview_names_the_cuboids_over_the_whole_slice(
     from micropick.slices import records
     slot, _id, definition = window.wells.chosen()[:3]
     well = window.rig.placement(int(slot), definition).next_well
+    window.state.upper_offset_mm = (5.0, -5.0)      # the photo goes by it
     assert window.deposit_button.isEnabled()
     window.refuse = said.append
     window.deposit_button.click()
     _until(app, lambda: window._worker is None, timeout=20.0)
     _until(app, lambda: window._photographing is None
            and window._photo_due is None and window.role == "microscope",
-           timeout=20.0)
+           timeout=60.0)   # two cameras opened
     assert said == []
     del window.refuse
     row = records.read()[-1]
     assert (row.cell, row.well) == (asked["cells"][3], well)
     assert (window._frames_folder() / row.photo).exists()
+    from micropick.slices import plate as slice_plate
+    under = slice_plate.target(
+        window.rig.plate_fit(int(slot), definition),
+        slice_plate.nominal(definition, int(slot), well))
+    assert window._pose[:2] == pytest.approx(
+        (under[0] + 5.0, under[1] - 5.0), abs=0.01)   # the camera over it
     assert window.rig.placement(int(slot), definition).next_well != well
     assert window.state.in_tip_ul == 0.0
     assert not window.deposit_button.isEnabled()

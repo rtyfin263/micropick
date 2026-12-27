@@ -224,6 +224,12 @@ class SliceState(BaseModel):
     # well this far under its rim.
     repick_above_mm: float = Field(default=0.5, ge=0.1, le=10.0)
     deposit_below_rim_mm: float = Field(default=1.0, ge=-5.0, le=10.0)
+    # Where the upper camera looks from the holder, mm on the deck: the
+    # gantry moved by this puts what the holder was over in the middle of
+    # its picture (measured on A1 of a plate aligned). The well's photo
+    # goes by it.
+    upper_offset_mm: tuple[float, float] | None = None
+    upper_offset_at: datetime | None = None
     # The cuboid model's file in `ml_models/`; "" for the first `.pt` there.
     cuboid_model: str = ""
 

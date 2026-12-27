@@ -66,7 +66,7 @@ from ..hardware import devices
 from ..viz import overlays
 from ..workflows.jog import Reached
 from . import (address, calibration, cameras, check, drag, manual_tip, plate,
-               steps, surface, tool, wash)
+               recheck, steps, surface, tool, wash)
 from .corner import Corner, find_corner
 from .grid import BENCH_MM_PER_PX, PITCHES_MM, Grid, GridNotFound, find_grid
 from .overview import (OVERLAP_SEARCH_MM, TURNED_DEG, UNSURE_CELLS,
@@ -1602,6 +1602,20 @@ class SliceWindow(QMainWindow):
         self.holder_line.setVisible(False)
         self.use_holder.setVisible(False)
         column.addLayout(holder)
+        # Where the upper camera looks from the holder, for the wells'
+        # photos: A1 jogged into the middle of the upper camera's picture.
+        upper = QHBoxLayout()
+        self.upper_offset_line = muted_label("", box)
+        self.upper_offset_line.setWordWrap(True)
+        upper.addWidget(self.upper_offset_line, 1)
+        self.upper_offset_button = secondary_button("Upper camera on A1", box)
+        self.upper_offset_button.setToolTip(
+            "Saves where the upper camera looks: A1 in the middle of its "
+            "picture.")
+        self.upper_offset_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.upper_offset_button.clicked.connect(self._mark_upper_offset)
+        upper.addWidget(self.upper_offset_button)
+        column.addLayout(upper)
         row = QHBoxLayout()
         self.replaced_button = secondary_button("Plate replaced…", box)
         self.replaced_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -1959,6 +1973,23 @@ class SliceWindow(QMainWindow):
         for field, value in zip(self.offsets, self.state.well_offset):
             field.setValue(value)
 
+    def _mark_upper_offset(self) -> None:
+        chosen = self._chosen_plate()
+        if chosen is None:
+            return
+        slot, _labware_id, definition = chosen
+        first = plate.corners(definition)[0]
+        self._run(lambda: self.rig.mark_upper_offset(int(slot), definition,
+                                                     first),
+                  "saving the upper camera's offset")
+
+    def _upper_offset_words(self) -> str:
+        offset = self.state.upper_offset_mm
+        if offset is None:
+            return "Upper camera: not set."
+        return (f"Upper camera at X {offset[0]:+.2f}, Y {offset[1]:+.2f} mm "
+                f"from the holder.")
+
     def _plate_replaced(self) -> None:
         """The plate put down again: asked which well to go on from, the
         next one by default, A1 after a full plate."""
@@ -2046,6 +2077,11 @@ class SliceWindow(QMainWindow):
             self.corner_go[which].setEnabled(movable)
             self.corner_mark[which].setEnabled(movable)
         self.replaced_button.setEnabled(definition is not None)
+        self.upper_offset_button.setText(f"Upper camera on {names[0]}")
+        self.upper_offset_button.setEnabled(
+            free and fit is not None and self.camera is not None
+            and self.role == "upper")
+        self.upper_offset_line.setText(self._upper_offset_words())
         self.well_button.setEnabled(movable and fit is not None
                                     and not held.full)
 
@@ -3112,12 +3148,22 @@ class SliceWindow(QMainWindow):
         if problem:
             self.refuse(problem)
             return
+        pixel_map = self._microscope_map()
         u, v = target.cell.corners[2]
-        xy = tuple(float(c) for c in self._microscope_map().robot(u, v))
+        xy = tuple(float(c) for c in pixel_map.robot(u, v))
         self._cut_cell = target.name
         self._drag_shift_px = None
+        frame = self._frame_of_grid()
+        looked = (None if frame is None else recheck.Target(
+            frame, tuple(target.cell.corners), pixel_map))
         self._run(self.rig.cut_free, f"cutting {target.name}", run=True,
-                  xy=xy, camera=self.camera)
+                  xy=xy, camera=self.camera, target=looked)
+
+    def _frame_of_grid(self):
+        """The picture the grid shown was found on, or None."""
+        if self._known is not None and self._known[0] is self._grid:
+            return self._known[1]
+        return self._grid_frame if self._grid is not None else None
 
     def _drag_refusal(self) -> str:
         if self.rig.cut_at is None:
@@ -3186,9 +3232,16 @@ class SliceWindow(QMainWindow):
             r, c = picking.row_col(name)
             if max(abs(r - row), abs(c - col)) == 1:
                 neighbors[name] = tuple(other.corners)
+        # As the slice lies now: drifted since the grid (`recheck`).
+        sx, sy = self.rig.cut_shift_px
+
+        def now(corners):
+            return tuple((u + sx, v + sy) for u, v in corners)
+
         dx, dy = self._drag_shift_px
-        spot = tuple((u + dx, v + dy) for u, v in cell.corners)
-        return check.Regions(tuple(cell.corners), spot, neighbors)
+        spot = tuple((u + dx, v + dy) for u, v in now(cell.corners))
+        return check.Regions(now(cell.corners), spot,
+                             {name: now(c) for name, c in neighbors.items()})
 
     def _pick_target(self) -> None:
         """Pick up: aspirate the cuboid dragged out, rise, and the
@@ -3356,11 +3409,22 @@ class SliceWindow(QMainWindow):
             if following is not None:
                 self.wells.choose(slot, following)
         deposit = self.rig.last_deposit
-        if deposit is not None and deposit.photo:
-            self._photo_due = deposit.photo
-            if self.shown != "upper":
-                self._show_role("upper")
-            self._photograph_well()
+        if deposit is None or not deposit.photo:
+            return
+        if self.state.upper_offset_mm is None or held is None:
+            log.warning("the upper camera's offset is not saved: the well's "
+                        "photo is taken where the camera is")
+            self._photo_ready(deposit.photo)
+            return
+        self._run(self.rig.to_photo, "moving the upper camera to the well",
+                  then=lambda _result: self._photo_ready(deposit.photo),
+                  slot=int(slot), definition=held, well=deposit.well)
+
+    def _photo_ready(self, name: str) -> None:
+        self._photo_due = name
+        if self.shown != "upper":
+            self._show_role("upper")
+        self._photograph_well()
 
     def _photograph_well(self) -> None:
         """The well's photo, once the upper camera is open after a

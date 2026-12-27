@@ -980,9 +980,17 @@ middle of the box clicked in, else the spot, `repick_above_mm` over the bottom).
 Into the well (`Rig.deposit`) goes to the plate's next well as it lies, under its
 rim, lets all out, fills the well and writes a row of `outputs/slices/
 deposits.csv` (`slices.records`: the slice and its neighbors, the cell, the slot,
-the plate, the well, the photo's name); then the upper camera is shown, the
-photo saved under that name in the frames folder, and the microscope shown
-again. Their numbers are Pick settings, a `Section` folded at the start, each
+the plate, the well, the photo's name); then the gantry puts the upper camera
+over the well (`Rig.to_photo`, at the travel height, by `upper_offset_mm`: the
+Well card's Upper camera on A1, A1 of an aligned plate jogged into the middle of
+the upper picture; not saved, the photo is taken where the camera is, logged),
+the upper camera is shown, the photo saved under that name in the frames folder,
+and the microscope shown again. Cut first looks again (`slices.recheck`, step 1):
+the cells round the cuboid in the picture the grid was found on are found in the
+picture before the cut, within `SEARCH_MM` (under half a cuboid: never a cut
+taken for its neighbor), on the gradients, the shift only; the corner moved by
+it, the drift kept for Pick up's regions (`Rig.cut_shift_px`); not found, nothing
+is cut. Their numbers are Pick settings, a `Section` folded at the start, each
 kept as typed.
 
 The tool's points are offsets from the robot's axis on the deck (`slices.tool`,

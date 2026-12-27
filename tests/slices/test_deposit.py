@@ -76,3 +76,23 @@ def test_into_the_next_well_only_on_a_plate_aligned(rig):
             row.well) == ("S7", "S6", "S8", "R3C4", SLOT, "A1")
     assert row.photo.startswith("well_5_A1_S7_R3C4_")
     assert rig.last_deposit == row
+
+
+def test_the_upper_camera_offset_takes_it_over_the_well(rig):
+    definition = rig.definition(PLATE)
+    with pytest.raises(SliceRefused, match="Align the plate"):
+        rig.mark_upper_offset(SLOT, definition)
+    for which, well in enumerate(("A1", "H12")):
+        rig.api._pos = np.array((*plate.nominal(definition, SLOT, well), 75))
+        rig.mark_corner(SLOT, definition, which)
+    with pytest.raises(SliceRefused, match="offset first"):
+        rig.to_photo(SLOT, definition, "C3")
+    a1 = plate.nominal(definition, SLOT, "A1")
+    rig.api._pos = np.array((a1[0] + 20.0, a1[1] - 35.0, 120.0))
+    said = rig.mark_upper_offset(SLOT, definition).said
+    assert rig.state.upper_offset_mm == pytest.approx((20.0, -35.0))
+    assert "X +20.00, Y -35.00" in said
+    reached = rig.to_photo(SLOT, definition, "C3")
+    c3 = plate.nominal(definition, SLOT, "C3")
+    assert reached.pose[:2] == pytest.approx((c3[0] + 20.0, c3[1] - 35.0),
+                                             abs=0.01)

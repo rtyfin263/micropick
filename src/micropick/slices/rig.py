@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import threading
 import time
 from dataclasses import dataclass
@@ -46,6 +47,7 @@ from . import (
     limits,
     manual_tip,
     plate,
+    recheck,
     records,
     surface,
     tool,
@@ -180,6 +182,9 @@ class Rig:
         # The microscope's picture before the cut, and what the pick-up
         # last made of it (`check`).
         self.before_cut: np.ndarray | None = None
+        # The slice's drift found by the last cut's look again (`recheck`),
+        # microscope pixels: what the grid's cells are moved by since.
+        self.cut_shift_px: tuple[float, float] = (0.0, 0.0)
         self.last_deposit: records.Deposit | None = None
         self.pick_verdict: check.Verdict | None = None
         self._blown_out = False
@@ -707,15 +712,16 @@ class Rig:
                             speed_mm_s=state.cut_speed_mm_s,
                             lift_mm=state.cut_lift_mm)
 
-    def cut_free(self, xy, *, cancel: threading.Event,
-                 camera=None) -> Reached:
+    def cut_free(self, xy, *, cancel: threading.Event, camera=None,
+                 target: recheck.Target | None = None) -> Reached:
         """The L's corner to `xy` (a cuboid's bottom right) over the slice,
         slowing down to its top, then the layers of `cut.plan` to just
         under the membrane (the calibration's height: the blade is sharp on
         the membrane) and `lift_mm` up. Stopped or failed, the tool goes
         straight up, slowly first. With `camera`, the picture before is
-        taken first, the tool at the travel height (`check`). **Moves the
-        tool down.**"""
+        taken first, the tool at the travel height (`check`); with `target`
+        too, the cuboid's neighborhood is looked for in it and the corner
+        moved by the drift (`recheck`, step 1). **Moves the tool down.**"""
         if self.tip.attached is not True:
             raise SliceRefused("Put the tool on first.")
         membrane = self.state.map_z_mm
@@ -724,16 +730,26 @@ class Rig:
                                "calibration's height.")
         settings = self.cut_settings()
         top = membrane + settings.thickness_mm
-        moves = cut.plan(xy, membrane, settings)
-        for pose in ((*xy, top), *((m.x, m.y, m.z) for m in moves)):
-            self._checked(pose)
+
+        def planned(xy):
+            moves = cut.plan(xy, membrane, settings)
+            for pose in ((*xy, top), *((m.x, m.y, m.z) for m in moves)):
+                self._checked(pose)
+            return moves
+
+        moves = planned(xy)
         done = False
         self.before_cut = self.pick_verdict = None
+        self.cut_shift_px = (0.0, 0.0)
+        drifted = ""
         try:
             if camera is not None:
                 self.motion.rise()
                 self.before_cut = self._frame_at(camera, SETTLE_S,
                                                  CHECK_TIMEOUT_S)
+                if target is not None:
+                    xy, drifted = self._drift_corrected(target)
+                    moves = planned(xy)
             self._tip_to(xy, top)
             for move in moves:
                 if cancel.is_set():
@@ -748,10 +764,28 @@ class Rig:
                 except Exception as exc:             # noqa: BLE001
                     log.warning("could not raise the tool: %s", exc)
         bottom = membrane - settings.press_mm
-        reached = self._reached(f"Cut down to Z {bottom:.2f}, raised "
-                                f"{settings.lift_mm:g} mm.")
+        reached = self._reached(f"{drifted}Cut down to Z {bottom:.2f}, "
+                                f"raised {settings.lift_mm:g} mm.")
         self.cut_at = tuple(float(v) for v in reached.pose)
         return reached
+
+    def _drift_corrected(self, target: recheck.Target):
+        """Step 1: the corner of `target` where the picture before the cut
+        has it; the drift kept (`cut_shift_px`) and said when there is one.
+        Not found, nothing is cut."""
+        pixel_map = target.pixel_map
+        try:
+            found = recheck.drift(target.frame, self.before_cut,
+                                  target.corners, pixel_map.mm_per_px)
+        except recheck.NotFound as exc:
+            raise SliceRefused(str(exc)) from exc
+        self.cut_shift_px = found.shift
+        u, v = np.asarray(target.corners[2], dtype=float) + found.shift
+        xy = tuple(float(c) for c in pixel_map.robot(u, v))
+        mm = math.hypot(*found.shift) * pixel_map.mm_per_px
+        log.info("drift since the grid: %.1f, %.1f px (%.3f mm), match %.2f",
+                 *found.shift, mm, found.score)
+        return xy, (f"Drifted {mm * 1000:.0f} µm. " if mm >= 0.005 else "")
 
     def drag_settings(self) -> drag.Settings:
         state = self.state
@@ -1142,6 +1176,38 @@ class Rig:
         self._checked((*xy, z))
         return Reached(tuple(self._tip_to(tuple(xy), z)),
                        f"Over {well}.")
+
+    def mark_upper_offset(self, slot: int, definition,
+                          well: str = "A1") -> Reached:
+        """The pose now as the upper camera's crosshair on `well` of the
+        plate as it lies: where the upper camera looks from the holder. Moves
+        nothing."""
+        found = self.plate_fit(slot, definition)
+        if found is None:
+            raise SliceRefused("Align the plate first.")
+        pose = self.pose()
+        under = plate.target(found, plate.nominal(definition, slot, well))
+        offset = (float(pose[0] - under[0]), float(pose[1] - under[1]))
+        self.state.upper_offset_mm = offset
+        self.state.upper_offset_at = datetime.now(timezone.utc)
+        self._save()
+        return Reached(tuple(pose), "Upper camera offset saved: X "
+                       f"{offset[0]:+.2f}, Y {offset[1]:+.2f} mm.")
+
+    def to_photo(self, slot: int, definition, well: str) -> Reached:
+        """The upper camera over `well` of the plate as it lies, at the
+        travel height (`upper_offset_mm`)."""
+        found = self.plate_fit(slot, definition)
+        offset = self.state.upper_offset_mm
+        if found is None or offset is None:
+            raise SliceRefused("Save the upper camera's offset first.")
+        under = plate.target(found, plate.nominal(definition, slot, well))
+        xy = (float(under[0] + offset[0]), float(under[1] + offset[1]))
+        travel = self.motion.travel_z
+        self._checked((*xy, travel if travel is not None
+                       else self.pose()[2]))
+        return Reached(tuple(self.motion.camera_to(xy)),
+                       f"Upper camera over {well}.")
 
     def replace_plate(self, slot: int, definition, next_well: str) -> None:
         """The plate in `slot` put down again: its alignment forgotten, the
