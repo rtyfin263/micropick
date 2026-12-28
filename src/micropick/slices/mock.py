@@ -7,7 +7,9 @@ notebook's last map, so what a calibration measures can be compared with
 what was put in. A frame is drawn unmirrored: `rig.Mirrored` turns it, as
 the real one.
 The upper camera is the main program's marker scene, which follows the
-gantry; the lower one a plain numbered picture.
+gantry, with the source dish drawn over the microscope (`DishScene`): its rim
+for Take first overview to find, a slice in its middle; no grid, so nothing to
+match the microscope by. The lower one a plain numbered picture.
 """
 
 from __future__ import annotations
@@ -23,7 +25,9 @@ from .rig import RESOLUTION, Mirrored
 __all__ = [
     "DEVICE",
     "DEVICES",
+    "DISH_CENTER",
     "TRUE_MAP",
+    "DishScene",
     "l_corner",
     "mock_robot",
     "nozzle_frame",
@@ -55,6 +59,52 @@ NEEDLE_FROM_CORNER = (-0.89, 0.72)
 MOUTH_PX = (240, 140)                  # the mouth's dark ellipse's axes
 MOUTH_TURN_DEG = 35.0
 NOZZLE_HOLE_PX = 262                   # 1 mm across
+
+
+# The source dish over the microscope: its middle where the microscope's
+# picture's middle is (the gantry's pose there, as the upper camera follows
+# it with no offset in the mock), its size the slices state's default.
+DISH_CENTER = tuple(float(v) for v in TRUE_MAP.robot(RESOLUTION[0] / 2,
+                                                     RESOLUTION[1] / 2))
+DISH_DIAMETER_MM = 35.0
+DISH_WALL_MM = 1.2
+SLICE_MM = (7.0, 5.5)
+
+
+class DishScene(MarkerScene):
+    """The marker scene with the source dish drawn on the deck: the wall a
+    dark ring, the bottom a little darker than the deck, a slice in its
+    middle, all through the scene's own projection."""
+
+    def __init__(self, *, center=DISH_CENTER,
+                 diameter_mm: float = DISH_DIAMETER_MM, **kwargs):
+        super().__init__(**kwargs)
+        self.dish_center = np.asarray(center, dtype=float)
+        self.dish_radius = diameter_mm / 2
+
+    def _outline(self, radius_mm: float, gantry_xy) -> np.ndarray:
+        angles = np.radians(np.arange(0.0, 360.0, 2.0))
+        ring = self.dish_center + radius_mm * np.column_stack(
+            (np.cos(angles), np.sin(angles)))
+        return self.project(ring, gantry_xy)
+
+    def render(self, gantry_xy) -> np.ndarray:
+        frame = super().render(gantry_xy)
+        shift = 4                         # cv2's fractional bits
+        scale = float(1 << shift)
+
+        def fill(points, gray):
+            cv2.fillPoly(frame, [np.rint(points * scale).astype(np.int32)],
+                         (gray, gray, gray), cv2.LINE_AA, shift)
+
+        fill(self._outline(self.dish_radius, gantry_xy), 90)
+        fill(self._outline(self.dish_radius - DISH_WALL_MM, gantry_xy), 205)
+        half_x, half_y = SLICE_MM[0] / 2, SLICE_MM[1] / 2
+        corners = self.dish_center + np.array(
+            [(-half_x, -half_y), (half_x, -half_y), (half_x, half_y),
+             (-half_x, half_y)])
+        fill(self.project(corners, gantry_xy), 170)
+        return frame
 
 
 def mock_robot() -> MockRobot:
@@ -202,7 +252,7 @@ def open_mock_camera(role: str, device_name: str, robot: MockRobot):
         return open_mock_microscope(robot)
     label = LABELS[role]
     if device_name == DEVICES["upper"]:
-        return open_scene_camera(robot, MarkerScene(image_size=MODES["upper"]),
+        return open_scene_camera(robot, DishScene(image_size=MODES["upper"]),
                                  label=label)
     capture = FakeVideoCapture(*MODES["lower"], fps=5.0)
     return BackgroundCamera(capture, label=label, resolution=MODES["lower"],

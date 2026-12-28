@@ -339,3 +339,16 @@ def test_the_dish_middle_is_r0c0_and_each_cell_in_mm_from_it(dry, registered):
     x2, y2 = lattice.center_mm("R1C3", dish.center, UPPER_MM)
     assert (x2 - x, y2 - y) == pytest.approx((1.2, 0.4), abs=0.02)
 
+
+
+def test_the_mock_upper_camera_shows_a_dish_take_first_overview_finds():
+    from micropick.slices import mock
+    from micropick.slices.overview import UPPER_MM_PER_PX, find_dish
+
+    scene = mock.DishScene(image_size=(2592, 1944))
+    frame = scene.render(mock.DISH_CENTER)
+    expected = mock.DISH_DIAMETER_MM / 2 / UPPER_MM_PER_PX
+    dish = find_dish(frame, expected)
+    assert abs(dish.radius - expected) < 0.2 * expected
+    assert abs(dish.center[0] - 2592 / 2) < 60
+    assert abs(dish.center[1] - 1944 / 2) < 60
