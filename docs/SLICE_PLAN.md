@@ -125,6 +125,9 @@ slice 不固定大小，通常小於 1 cm，顯微鏡只看得到約 6 × 4.6 mm
 - **Save position / Go there**：上方相機看得到整個 dish 的龍門位置，存一次。之後每次拍總覽都回到這裡，顯微鏡視野在總覽照片裡的位置就固定。重存到別的位置時，相機對應會清掉。
 - **Take first overview**（上方相機顯示中、在這個位置上，加水前，每片 slice 一次）：拍一張存檔，找出 dish 外圈（Hough 找圓，再沿 360 條射線找外圈牆外側的邊，最小平方法擬合）。這是編號的基準。初始校正（存位置、第一張總覽、對應顯微鏡）和移 dish 分開。
 - **Match the microscope**（顯微鏡顯示中，只做一次，在乾的 slice 上）：在第一張總覽裡找顯微鏡畫面的位置。不翻轉：顯微鏡從下面看是一次鏡像，程式顯示時又左右翻一次，兩次抵消；顯微鏡內部有反射鏡時，把 `slices.json` 的 `overview_mirrored` 改成 true。只找比例（從兩台相機的 µm/px 推算的值 ±12%）、旋轉（0、90、180、270° 各 ±10°）和位置：用梯度影像做 template matching，先在半尺寸的總覽上粗找，再在原尺寸上細找。約 15 秒，不在 GUI 執行緒上。合成影像上視野四角誤差 1.5 px 內（約 40 µm）。
+- **（2026-12-28，mock）** `--mock` 的兩台相機看同一片畫在 deck 座標裡的 slice（`mock.MockSlice`：組織、斑點、0.4 mm 的切割線，轉 3°）：upper camera 照它的投影畫在 dish 裡，顯微鏡照 `TRUE_MAP` 畫，亮的、清楚的；工具離焦點越遠影子越淡（在總覽高度看不到），靠近焦點時 slice 淡出（台上校正時沒有 dish，切割線會把刀片角拉偏）。upper camera 有一點雜訊。Take first overview、Match the microscope、Find grid、編號都能在 mock 走完。
+- 發現：mock 的 upper camera（主程式的 MarkerScene，機頭往 +X 畫面往 −u）和顯微鏡的 map（notebook 量的，+X 往 +u）互為鏡像，所以 mock 用 mirrored 比對（`mock.OVERVIEW_MIRRORED`，只在 mock，不存）。**上機要確認**真機是不是也要 `overview_mirrored = true`。
+- 修正：第一個編號原本只認 R1C1，切割線斜時 R1C1 常被畫面邊緣切掉而編不了號；改成用格子最上面一列的第一個完整格。
 - **編號**：對應好之後，第一次 Find grid 的 R1C1 和格子間距，換算到第一張總覽上，成為整片 slice 的格子（lattice，存在 `slices.json`）。編號以它的左上角為 R1C1，在它上方或左方的格子是 0 或負數（例如 R-1C6），整片撿完後輸出紀錄時再重新編號。
 - **只撿中間 70%**：顯微鏡畫面長、寬各取中間 70%（`PICK_MIDDLE`，畫面上灰框）先撿，外圍留著，移 dish 後新舊畫面才有重疊可比對。撿 cuboid 的功能寫好後，撿完這個範圍就要求 Move dish。
 - **Move dish**（Grid 卡片，顯微鏡顯示中、這個位置已 Find grid）：開一頁，三步：

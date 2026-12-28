@@ -79,6 +79,7 @@ from .limits import NeedsHand
 from . import deck as slice_deck
 from .cameras import NAMES, ROLES
 from .mock import DEVICES as MOCK_DEVICES
+from .mock import OVERVIEW_MIRRORED as MOCK_MIRRORED
 from .mock import open_mock_camera
 from .rig import RESOLUTION, Rig, SliceRefused
 from . import picking
@@ -2723,7 +2724,9 @@ class SliceWindow(QMainWindow):
         micro = (pixel_map.mm_per_px if pixel_map is not None
                  else BENCH_MM_PER_PX)
         guess = micro / (UPPER_MM_PER_PX * 2592 / upper.shape[1])
-        mirrored = self.state.overview_mirrored
+        # The mock's two pictures are mirrors: said there, never stored.
+        mirrored = self.state.overview_mirrored or (self.rig.mock
+                                                    and MOCK_MIRRORED)
 
         def match():
             try:

@@ -1151,10 +1151,16 @@ card): the upper camera at a saved pose over the microscope sees the dish, so th
 microscope's field lies at a fixed place in its picture, matched once on a dry
 slice (`register`: scale, turn and shift on the gradients, no flip by default:
 the view from below is a mirror, and its frames are shown mirrored once more;
-`overview_mirrored` for a microscope with a mirror in it). That set-up (Overview
+`overview_mirrored` for a microscope with a mirror in it). In `--mock` both
+cameras see one slice drawn in deck millimeters (`mock.MockSlice`): the upper
+camera's X runs against the deck's and the microscope map's with it, so the
+mock's pictures are mirrors and it matches with `mirrored`
+(`mock.OVERVIEW_MIRRORED`), never stored. That set-up (Overview
 card: Save position, Take first overview, before water, Match the microscope) is
 kept apart from moving the dish. The first grid after the match sets the lattice
-(`Lattice`, fixed pitch, a mechanical chopper) on the first overview. The middle
+(`Lattice`, fixed pitch, a mechanical chopper) on the first overview, from
+the first whole cell of the grid's top row (R1C1 is often cut off by the
+picture's edge when the cuts are turned). The middle
 70% of the microscope's picture each way is picked (`PICK_MIDDLE`, drawn), then
 Dish calibration (Picking, paused) opens the Dish page: the grid before drawn in amber
 over the live picture, the dish moved by hand keeping the cuts along it (their

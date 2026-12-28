@@ -352,3 +352,30 @@ def test_the_mock_upper_camera_shows_a_dish_take_first_overview_finds():
     assert abs(dish.radius - expected) < 0.2 * expected
     assert abs(dish.center[0] - 2592 / 2) < 60
     assert abs(dish.center[1] - 1944 / 2) < 60
+
+
+def test_a_lattice_is_set_with_r1c1_cut_off_by_the_picture():
+    """Cuts turned: the top left cell has a corner out of the picture, so
+    the grid has no R1C1; the first whole cell of the top row sets it."""
+    from micropick.slices.grid import Cell
+    from micropick.slices.overview import Lattice, Registration
+
+    def cell(row, col):
+        x, y = 10.0 * col, 10.0 * row
+        return Cell(row, col, ((x, y), (x + 10, y), (x + 10, y + 10),
+                               (x, y + 10)))
+
+    class Found:
+        cells = tuple(cell(r, c) for r in (1, 2, 3) for c in (1, 2, 3)
+                      if (r, c) != (1, 1))
+
+        def cell(self, name):
+            return next((c for c in self.cells if c.name == name), None)
+
+    same = Registration(matrix=((1.0, 0.0, 0.0), (0.0, 1.0, 0.0)), scale=1.0,
+                        turn_deg=0.0, mirrored=False, score=1.0,
+                        micro_size=(100, 100))
+    lattice = Lattice.from_grid(Found(), same, middle=(25.0, 25.0))
+    assert lattice.col_step == pytest.approx((10.0, 0.0))
+    assert lattice.row_step == pytest.approx((0.0, 10.0))
+    assert lattice.origin == pytest.approx((20.0, 20.0))

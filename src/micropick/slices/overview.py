@@ -496,11 +496,14 @@ class Lattice:
                   middle=None) -> Lattice:
         """Set by a grid (`grid.Grid`) seen by the microscope; R0C0 the
         cell `middle` (the dish's, first overview pixels) lies in, or the
-        grid's own first cell without one."""
-        first = grid.cell("R1C1")
-        if first is None:
+        grid's own first cell without one. Any whole cell gives the
+        lattice: the first of the top row there is, R1C1 being often cut by
+        the picture's edge when the cuts are turned."""
+        if not grid.cells:
             raise NotFound("No whole cuboid in the microscope's picture.")
-        beside, under = grid.cell("R1C2"), grid.cell("R2C1")
+        first = min(grid.cells, key=lambda c: (c.row, c.col))
+        beside = grid.cell(f"R{first.row}C{first.col + 1}")
+        under = grid.cell(f"R{first.row + 1}C{first.col}")
         corner = registration.to_upper(first.corners[0])[0]
         across = registration.linear() @ (
             np.subtract(first.corners[1], first.corners[0]))

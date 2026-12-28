@@ -534,6 +534,8 @@ def test_the_overview_names_the_cuboids_over_the_whole_slice(
     # Each camera, opened again, shows what `frames` holds for its role.
     frames = {}
     import micropick.slices.window as window_module
+    # The pictures here are drawn unmirrored, as the bench's default.
+    monkeypatch.setattr(window_module, "MOCK_MIRRORED", False)
     opened = window_module.open_mock_camera
 
     def open_camera(role, name, robot):
@@ -885,6 +887,51 @@ def test_the_overview_names_the_cuboids_over_the_whole_slice(
     window.overview_switch.setChecked(True)
     kinds = {type(item).__name__ for item in window.view._overlay}
     assert {"Circle", "Polyline"} <= kinds
+
+
+def test_the_mock_slice_is_overviewed_matched_and_numbered(app, connected):
+    """On the mock's own cameras, nothing drawn here: the dish found from
+    above, the microscope matched in it (mirrored, as the mock is), the
+    grid found and numbered, and Slice done."""
+    from micropick.slices import mock
+
+    window = connected
+    refused = []
+    window.refuse = refused.append
+    rig = window.rig
+    rig.register_manual_tip(51.83)
+    rig.place_device("microscope", 8)
+    z = max(rig.overview_floor() + 1.0, 140.0)
+    rig.api.move_to_coordinates((*mock.DISH_CENTER, z), min_z_height=1,
+                                force_direct=True, verbose=False)
+    rig.save_overview_pose()
+    window._read_pose()
+    _until(app, lambda: window._reading is None)
+    window._show_step("slice", force=True)
+
+    def show(role):
+        window._show_role(role)
+        _until(app, lambda: window._opening is None and window.role == role
+               and window.camera is not None, timeout=20.0)
+        window._refresh()
+
+    show("upper")
+    window.take_overview.click()
+    _until(app, lambda: window._overviewing is None, timeout=30.0)
+    assert window.state.slice_overview is not None
+    show("microscope")
+    window.match_button.click()
+    _until(app, lambda: window._matching is None, timeout=180.0)
+    match = window.state.overview_match
+    assert match is not None and match.mirrored
+    assert match.scale == pytest.approx(
+        mock.TRUE_MAP.mm_per_px / 0.02633, rel=0.03)
+    window.find_grid_button.click()
+    _until(app, lambda: window._gridding is None, timeout=30.0)
+    window._refresh()
+    assert window.state.slice_overview.lattice is not None, (
+        window.grid_line.text(), refused)
+    assert window.step_bar.chips[4].done
 
 
 def test_the_overview_position_keeps_the_tool_over_the_dish(app, connected):

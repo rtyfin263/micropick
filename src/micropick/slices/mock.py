@@ -8,8 +8,19 @@ what was put in. A frame is drawn unmirrored: `rig.Mirrored` turns it, as
 the real one.
 The upper camera is the main program's marker scene, which follows the
 gantry, with the source dish drawn over the microscope (`DishScene`): its rim
-for Take first overview to find, a slice in its middle; no grid, so nothing to
-match the microscope by. The lower one a plain numbered picture.
+for Take first overview to find, and a dry slice chopped into cuboids
+(`MockSlice`, in deck millimeters) on its bottom. The microscope sees the same
+slice from below, through `TRUE_MAP`, sharp (the membrane is in focus), lit,
+and the tool over it as its shadow, which fades as the tool is raised out of
+focus: at the overview position the slice alone, for Match the microscope and
+Find grid. Near the focus it is the other way round, the slice fading out: on
+the bench the blade is calibrated with no dish, and its cuts beside the blade
+would pull the corner found. The upper camera has a little noise, as a real
+one: on a flat picture the gradients' correlation finds anything. The
+microscope has none, which a focus would score as sharpness. The two pictures are mirrors of each other here (the upper camera's
+X runs against the deck's, the microscope's map's with it), so the mock
+matches with `mirrored` (`OVERVIEW_MIRRORED`), not the bench's default. The
+lower one a plain numbered picture.
 """
 
 from __future__ import annotations
@@ -26,8 +37,10 @@ __all__ = [
     "DEVICE",
     "DEVICES",
     "DISH_CENTER",
+    "OVERVIEW_MIRRORED",
     "TRUE_MAP",
     "DishScene",
+    "MockSlice",
     "l_corner",
     "mock_robot",
     "nozzle_frame",
@@ -68,7 +81,120 @@ DISH_CENTER = tuple(float(v) for v in TRUE_MAP.robot(RESOLUTION[0] / 2,
                                                      RESOLUTION[1] / 2))
 DISH_DIAMETER_MM = 35.0
 DISH_WALL_MM = 1.2
-SLICE_MM = (7.0, 5.5)
+# The slice: its middle a little off the dish's, its half sizes, the chopper's
+# pitch and the cuts' turn; how dark the tissue, its dots and its cuts are.
+SLICE_CENTER = (DISH_CENTER[0] + 0.3, DISH_CENTER[1] - 0.2)
+SLICE_HALF_MM = (3.6, 2.8)
+SLICE_PITCH_MM = 0.4
+SLICE_CUT_DEG = 3.0
+TISSUE_INK = -35.0
+CUT_INK = -40.0
+CUT_WIDTH_MM = 0.015
+DOT_INK = 14.0
+DOT_MM = (0.02, 0.07)
+# Blobs, broad and faint: what the upper camera, 7 times coarser, sees of
+# the tissue to match by; too broad for the grid's thin lines.
+BLOB_INK = 18.0
+BLOB_MM = (0.12, 0.3)
+# The microscope's own light, and how far over the focus the tool's shadow
+# is still whole, and gone.
+MICRO_LIGHT = 215.0
+NOISE = 2.5                            # gray, the upper camera's
+SHADOW_WHOLE_MM = 2.0
+SHADOW_GONE_MM = 20.0
+# The mock's upper picture is a mirror of the microscope's (see above).
+OVERVIEW_MIRRORED = True
+
+
+class MockSlice:
+    """A dry slice on the dish's bottom, chopped at a fixed pitch, in deck
+    millimeters: a patch of tissue, dots in it, the cuts across it. Drawn
+    the same through either camera's deck-to-pixel map."""
+
+    def __init__(self, center=SLICE_CENTER, half_mm=SLICE_HALF_MM,
+                 pitch_mm: float = SLICE_PITCH_MM,
+                 cut_deg: float = SLICE_CUT_DEG, seed: int = 3):
+        rng = np.random.default_rng(seed)
+        self.center = np.asarray(center, dtype=float)
+        self.half = np.asarray(half_mm, dtype=float)
+        self.pitch = float(pitch_mm)
+        self.cut_deg = float(cut_deg)
+        n = 2200
+        radius = np.sqrt(rng.uniform(0, 1, n))
+        angle = rng.uniform(0, 2 * np.pi, n)
+        self.dots = self.center + np.column_stack(
+            (radius * np.cos(angle) * self.half[0],
+             radius * np.sin(angle) * self.half[1]))
+        self.dot_r = rng.uniform(*DOT_MM, n)
+        self.dot_ink = rng.uniform(-DOT_INK, DOT_INK, n)
+        blobs = 260
+        radius = np.sqrt(rng.uniform(0, 1, blobs))
+        angle = rng.uniform(0, 2 * np.pi, blobs)
+        blob_dots = self.center + np.column_stack(
+            (radius * np.cos(angle) * self.half[0],
+             radius * np.sin(angle) * self.half[1]))
+        self.dots = np.vstack((blob_dots, self.dots))
+        self.dot_r = np.concatenate((rng.uniform(*BLOB_MM, blobs), self.dot_r))
+        self.dot_ink = np.concatenate(
+            (rng.uniform(-BLOB_INK, BLOB_INK, blobs), self.dot_ink))
+
+    def outline(self) -> np.ndarray:
+        a = np.linspace(0, 2 * np.pi, 160)
+        return self.center + np.column_stack((self.half[0] * np.cos(a),
+                                              self.half[1] * np.sin(a)))
+
+    def ink(self, size, to_pixel, mm_per_px: float) -> np.ndarray:
+        """How much darker each pixel is for the slice (0 off it), through
+        `to_pixel` (deck mm, n x 2 -> pixel)."""
+        width, height = size
+        shift, scale = 4, 16.0
+        body = np.zeros((height, width), np.float32)
+        mask = np.zeros((height, width), np.uint8)
+        cv2.fillPoly(mask, [np.rint(to_pixel(self.outline()) * scale)
+                            .astype(np.int32)], 255, cv2.LINE_AA, shift)
+        centers = to_pixel(self.dots)
+        radii = self.dot_r / mm_per_px
+        seen = ((centers[:, 0] > -radii) & (centers[:, 0] < width + radii)
+                & (centers[:, 1] > -radii) & (centers[:, 1] < height + radii))
+        for (u, v), r, ink in zip(centers[seen], radii[seen],
+                                  self.dot_ink[seen]):
+            cv2.circle(body, (int(u * scale), int(v * scale)),
+                       max(1, int(r * scale)), float(ink), -1, cv2.LINE_AA,
+                       shift)
+        thick = max(1, round(CUT_WIDTH_MM / mm_per_px))
+        reach = float(np.hypot(*self.half)) + self.pitch
+        for family in (0.0, 90.0):
+            a = np.radians(self.cut_deg + family)
+            along = np.array((np.cos(a), np.sin(a)))
+            normal = np.array((-along[1], along[0]))
+            count = int(reach // self.pitch) + 1
+            for k in range(-count, count + 1):
+                base = self.center + normal * (k + 0.37) * self.pitch
+                ends = to_pixel(np.array((base - along * reach,
+                                          base + along * reach)))
+                cv2.line(body, tuple(np.int32(ends[0] * scale)),
+                         tuple(np.int32(ends[1] * scale)), CUT_INK, thick,
+                         cv2.LINE_AA, shift)
+        return np.where(mask > 0, TISSUE_INK + body, 0.0).astype(np.float32)
+
+
+_SLICE = MockSlice()
+_MICRO_SLICE: dict = {}
+
+
+def _micro_slice(size) -> np.ndarray:
+    """The slice as the microscope shows it (mirrored twice, through
+    `TRUE_MAP`): a fixed picture, made once."""
+    if size not in _MICRO_SLICE:
+        inverse = np.linalg.inv(TRUE_MAP.array[:, :2])
+        offset = TRUE_MAP.array[:, 2]
+
+        def to_pixel(points):
+            return (np.asarray(points, float) - offset) @ inverse.T
+
+        ink = _SLICE.ink(size, to_pixel, TRUE_MAP.mm_per_px)
+        _MICRO_SLICE[size] = cv2.GaussianBlur(ink, (0, 0), 1.0)
+    return _MICRO_SLICE[size]
 
 
 class DishScene(MarkerScene):
@@ -99,12 +225,19 @@ class DishScene(MarkerScene):
 
         fill(self._outline(self.dish_radius, gantry_xy), 90)
         fill(self._outline(self.dish_radius - DISH_WALL_MM, gantry_xy), 205)
-        half_x, half_y = SLICE_MM[0] / 2, SLICE_MM[1] / 2
-        corners = self.dish_center + np.array(
-            [(-half_x, -half_y), (half_x, -half_y), (half_x, half_y),
-             (-half_x, half_y)])
-        fill(self.project(corners, gantry_xy), 170)
-        return frame
+        width, height = self.image_size
+        ink = _SLICE.ink((width, height),
+                         lambda points: self.project(points, gantry_xy),
+                         self.mm_per_px)
+        shaded = frame.astype(np.float32) + (ink + _noise(ink.shape))[..., None]
+        return np.clip(shaded, 0, 255).astype(np.uint8)
+
+
+_RNG = np.random.default_rng()
+
+
+def _noise(shape) -> np.ndarray:
+    return _RNG.standard_normal(shape, dtype=np.float32) * NOISE
 
 
 def mock_robot() -> MockRobot:
@@ -227,13 +360,38 @@ def nozzle_frame(frame_size, pose) -> np.ndarray:
         abs(z - FOCUS_Z))
 
 
+def _shadow(off_mm: float) -> float:
+    """How much of the tool's picture is seen, `off_mm` over its focus:
+    whole near it, gone far over it, the slice's light in its place."""
+    if off_mm <= SHADOW_WHOLE_MM:
+        return 1.0
+    return float(np.clip(1 - (off_mm - SHADOW_WHOLE_MM)
+                         / (SHADOW_GONE_MM - SHADOW_WHOLE_MM), 0.0, 1.0))
+
+
+def microscope_frame(frame_size, pose, *, tool_on: bool = True) -> np.ndarray:
+    """The microscope's picture, as shown (mirrored twice): the slice, lit
+    and in focus, the tool at `pose` over it."""
+    seen = _shadow(abs(pose[2] - FOCUS_Z))
+    width, height = frame_size
+    if seen > 0.0:
+        tool = (tool_frame(frame_size, pose) if tool_on
+                else nozzle_frame(frame_size, pose))
+        tool = seen * tool.astype(np.float32) + (1.0 - seen) * MICRO_LIGHT
+    else:                     # far over the focus: a blur not worth drawing
+        tool = np.full((height, width, 3), MICRO_LIGHT, np.float32)
+    through = 1.0 + (1.0 - seen) * _micro_slice(tuple(frame_size)) / MICRO_LIGHT
+    return np.clip(tool * through[..., None], 0, 255).astype(np.uint8)
+
+
 def _render(robot: MockRobot):
     def render(_index: int) -> np.ndarray:
         pose = robot.get_position(verbose=False)[0]
         at = (pose["x"], pose["y"], pose["z"])
-        frame = (tool_frame(RESOLUTION, at) if getattr(robot, "tool_on", True)
-                 else nozzle_frame(RESOLUTION, at))
-        return np.ascontiguousarray(frame[:, ::-1])
+        shown = microscope_frame(RESOLUTION, at,
+                                 tool_on=getattr(robot, "tool_on", True))
+        # Drawn as shown, unmirrored here: `Mirrored` turns it back.
+        return np.ascontiguousarray(shown[:, ::-1])
 
     return render
 
