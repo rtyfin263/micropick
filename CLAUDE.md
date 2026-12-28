@@ -1102,7 +1102,12 @@ each has a surface Z typed on the Heights card until step 4 measures it. A jog
 step stops over its slot 1 mm under a surface measured, 2 mm under one typed
 (`surface.floors`, `Rig.jog_limits`: only the jog's envelope, never `Motion`'s,
 so the program's own moves go by their own heights); without it the deck under
-the microscope was the floor. Picking says on its card while the heights are
+the microscope was the floor. Where the device's last Calibrate (`map_z_mm`,
+`lower_map_z_mm`) was made higher than the surface stored, its Z is the surface
+taken, as measured (`surface.reference`), by the floor, Move the tool over it and
+the Surface card's line ("· calibrated at Z 99.50"): a typed surface is often the
+default, far under it. Heights folds the jog pad while shown (the Surface card's
+Up and Down have steps of their own) and puts its fold back after. Picking says on its card while the heights are
 not all measured, Measure heights there, and asks once a program run before a
 cut, Cut anyway or Measure heights (`_heights_checked`). Deck is done with the microscope placed and no
 `deck.problems` (a labware the robot session should hold and does not, or one

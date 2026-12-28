@@ -614,6 +614,8 @@ class SliceWindow(QMainWindow):
         # Cutting with the heights not measured, once agreed to: for as
         # long as the program runs.
         self._heights_agreed = False
+        # The pad's fold before Heights folded it.
+        self._fold_before_heights = None
         self._manual_check_due = False
         self._move_timer = QTimer(self)
         self._move_timer.setInterval(MOVE_LOOK_MS)
@@ -704,6 +706,15 @@ class SliceWindow(QMainWindow):
             self._refresh()
             return
         self._step_chosen = True
+        if step == "heights" and self.step != "heights":
+            # The Surface card's Up and Down have steps of their own: the
+            # pad folded there, as it was again after.
+            self._fold_before_heights = self.pad.folded
+            self.pad.set_folded(True)
+        elif step != "heights" and self.step == "heights" \
+                and self._fold_before_heights is not None:
+            self.pad.set_folded(self._fold_before_heights)
+            self._fold_before_heights = None
         self.step = step
         if step in SETUP:
             self._setup_step = step
@@ -1014,6 +1025,9 @@ class SliceWindow(QMainWindow):
         when = surface.measured_at(self.state, device)
         line = (f"Slot {slot} · Z {z:.2f} · " +
                 (f"measured {surface.ago(when)}" if when else "typed"))
+        taken, _measured = surface.reference(self.state, device)
+        if taken != z:
+            line += f" · calibrated at Z {taken:.2f}"
         if self._stage is None:
             return line, "Move the tool over it first."
         title, mm = surface.STAGES[self._stage]

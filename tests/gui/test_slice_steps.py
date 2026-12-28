@@ -921,6 +921,28 @@ def test_a_slice_is_named_with_the_slices_before_and_after(app, connected,
     assert window.slice_fields["slice_name"].text() == "S8"
 
 
+def test_heights_folds_the_pad_and_leaving_unfolds_it(connected):
+    window = connected
+    window.pad.set_folded(False)
+    window._show_step("heights")
+    assert window.pad.folded
+    window._show_step("tip")
+    assert not window.pad.folded
+    window.pad.set_folded(True)
+    window._show_step("heights")
+    window._show_step("deck")
+    assert window.pad.folded             # as it was before
+
+
+def test_the_surface_line_names_the_calibration_taken(connected):
+    window = connected
+    window.rig.set_slot(8, "microscope", False)
+    window.state.map_z_mm = 99.5
+    window._surface_device = "microscope"
+    line, _stage = window._surface_words()
+    assert line == "Slot 8 · Z 64.20 · typed · calibrated at Z 99.50"
+
+
 def test_picking_asks_once_with_the_heights_not_measured(connected,
                                                         monkeypatch):
     window = connected

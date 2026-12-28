@@ -11,6 +11,9 @@ Each surface is also a floor for a jog step over its device's slot (`floors`):
 `MEASURED_BELOW_MM` under a surface measured, `TYPED_BELOW_MM` under one as
 typed, which is trusted less. Room enough for a touch to reach the real one,
 and never the deck under the microscope, which the robot does not know of.
+Where the device's last Calibrate was made higher than the surface stored, its
+Z is the surface taken (`reference`), for Move the tool too: the tool was seen
+sharp there, and a typed surface is often the default, far under it.
 The moves made by the program (a cut, the wash) go by their own heights. With a tool on the robot's Z is the
 tool's end, so the step needs the tool on.
 
@@ -37,10 +40,12 @@ __all__ = [
     "ago",
     "all_measured",
     "big_change",
+    "calibrated_z",
     "floor",
     "floors",
     "measured_at",
     "over",
+    "reference",
     "surface",
 ]
 
@@ -102,11 +107,28 @@ def ago(when: datetime) -> str:
     return "yesterday" if days == 1 else f"{days} days ago"
 
 
+def calibrated_z(state, device: str) -> float | None:
+    """The tool's Z at `device`'s last Calibrate (its map's), or None."""
+    field = "map_z_mm" if device == deck.MICROSCOPE else "lower_map_z_mm"
+    z = getattr(state, field, None)
+    return None if z is None else float(z)
+
+
+def reference(state, device: str) -> tuple[float, bool]:
+    """The Z `device`'s surface is taken at, and whether it was measured:
+    the surface stored, or the calibration's Z where that is higher."""
+    z = surface(state, device)
+    measured = measured_at(state, device) is not None
+    calibrated = calibrated_z(state, device)
+    if calibrated is not None and calibrated > z:
+        return calibrated, True
+    return z, measured
+
+
 def floor(state, device: str) -> float:
     """The lowest Z a jog step may take the tool to over `device`."""
-    below = (MEASURED_BELOW_MM if measured_at(state, device) is not None
-             else TYPED_BELOW_MM)
-    return surface(state, device) - below
+    z, measured = reference(state, device)
+    return z - (MEASURED_BELOW_MM if measured else TYPED_BELOW_MM)
 
 
 def floors(state) -> tuple:

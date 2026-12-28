@@ -418,14 +418,15 @@ class Rig:
 
     def to_surface(self, device: str, pixel_map=None, size=None) -> Reached:
         """The tool over `device`'s surface (`surface.over`), at
-        `surface.ABOVE_MM` over the Z stored."""
+        `surface.ABOVE_MM` over the Z it is taken at (`surface.reference`:
+        the calibration's where that is higher than the one stored)."""
         if self.tip.attached is not True:
             raise SliceRefused("Put the tool on first.")
         if deck.slot_of(self.state, device) is None:
             raise SliceRefused(f"Put the {deck.NAMES[device].lower()} on the "
                                f"deck first.")
         xy = surface.over(self.state, device, pixel_map, size)
-        z = surface.surface(self.state, device) + surface.ABOVE_MM
+        z = surface.reference(self.state, device)[0] + surface.ABOVE_MM
         self._checked((*xy, z))
         return Reached(tuple(self._tip_to(xy, z)),
                        f"Over the {deck.NAMES[device].lower()}.")

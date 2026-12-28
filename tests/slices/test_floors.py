@@ -92,3 +92,22 @@ def test_beside_it_below_its_floor_a_step_across_is_refused(rig):
     result = rig.jog.move("x", 1)
     assert not result.ok
     assert "in the way" in result.reason
+
+
+def test_a_calibration_higher_than_the_typed_surface_is_the_surface(rig):
+    # The default 64.2 typed, the blade seen sharp at Z 99.5.
+    rig.set_slot(6, deck.MICROSCOPE, False)
+    rig.state.map_z_mm = 99.5
+    rig._save()
+    assert surface.reference(rig.state, deck.MICROSCOPE) == (99.5, True)
+    assert rig.jog.limits.floor(*slot_center(6))[0] == pytest.approx(98.5)
+    rig.to_surface(deck.MICROSCOPE)
+    assert rig.pose()[2] == pytest.approx(109.5, abs=0.01)
+
+
+def test_a_surface_stored_higher_than_the_calibration_stays(rig):
+    rig.set_slot(4, deck.LOWER_CAMERA, False)
+    rig.set_heights(0.0, 64.2, 80.0)
+    rig.state.lower_map_z_mm = 75.0
+    assert surface.reference(rig.state, deck.LOWER_CAMERA) == (80.0, False)
+    assert surface.floor(rig.state, deck.LOWER_CAMERA) == pytest.approx(78.0)
