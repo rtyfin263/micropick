@@ -82,9 +82,12 @@ _WELLS = {
         "y": round(_A1["y"] - PITCH_MM * r, 2),
         "z": _A1["z"]}
     for column in range(1, COLUMNS + 1) for r, row in enumerate(ROWS)}
+# 2: all 96 wells. A robot session holding version 1 (A1 alone) is never
+# given it again under the same load name.
+RACK_VERSION = 2
 _RACK = {
     "schemaVersion": 2,
-    "version": 1,
+    "version": RACK_VERSION,
     "namespace": NAMESPACE,
     "metadata": {"displayName": "Manual tip", "displayCategory": "tipRack",
                  "displayVolumeUnits": "µL", "tags": []},
@@ -140,7 +143,7 @@ def definition(tip_length_mm: float) -> LabwareDefinition:
     data["parameters"]["loadName"] = load_name
     data["parameters"]["tipLength"] = tip_length_mm
     return LabwareDefinition(load_name=load_name, namespace=NAMESPACE,
-                             version=1, display_name="Manual tip",
+                             version=RACK_VERSION, display_name="Manual tip",
                              ordering=copy.deepcopy(_ORDERING), data=data, source="local",
                              category="tipRack")
 

@@ -1137,7 +1137,9 @@ click moves nothing and Calibrate is gray; no switch while a run holds the robot
 There is no tip pick-up: the tip (the tool) is put on by hand. Manual tip on asks
 ("Is the manual tip on?") and then tells the robot (`Rig.register_manual_tip`,
 `slices.manual_tip`): a pickUpTip where the head stands, from its own well
-moved to straight, of a one-tip rack made here, its press going down
+moved to straight, of a rack made here, A1 picked up: all 96 wells of the 300 µl
+rack's (with A1 alone the robot's software failed recording the used tip and
+never finished the pickUpTip; version 2), its press going down
 (`manual_tip.press_mm`: the pipette's settings on the robot, else 20 mm) and back,
 refused when the tool's end would go under what is below it; near the top the
 head first comes down `rig.TIP_COMMAND_UNDER_TOP_MM` (a tip command sent at the top
