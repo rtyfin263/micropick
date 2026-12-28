@@ -333,10 +333,10 @@ def test_a_surface_is_touched_stage_by_stage(app, connected, monkeypatch):
     _until_free(app, window)
     window._refresh()
     assert window._stage == 0
-    assert window.stage_line.text().startswith("1. Coarse: 1 mm steps.")
-    # The stage's step changed on the card: Down goes by it, the line says it.
-    window.surface_steps.set_step(2.0, emit=True)
-    assert window.stage_line.text().startswith("1. Coarse: 2 mm steps.")
+    assert window.stage_line.text().startswith("1. Coarse. Lower until")
+    # Each stage sets the pad's step; the card's Down goes by the pad's.
+    assert window.pad.step == pytest.approx(surface.STAGES[0][1])
+    window.pad.set_step(2.0, emit=True)
     z = window.rig.pose()[2]
     window.surface_down.click()
     _until_free(app, window)
@@ -350,8 +350,7 @@ def test_a_surface_is_touched_stage_by_stage(app, connected, monkeypatch):
         _until_free(app, window)
         window._refresh()
     assert window.touch_button.text() == "Save surface"
-    # Each stage begins on its own step.
-    assert window.surface_steps.step == pytest.approx(surface.STAGES[-1][1])
+    assert window.pad.step == pytest.approx(surface.STAGES[-1][1])
     window.surface_down.click()
     _until_free(app, window)
     window._refresh()
@@ -930,19 +929,6 @@ def test_a_slice_is_named_with_the_slices_before_and_after(app, connected,
     assert window.state.slice_before == "S7"
     assert window.state.slice_after == ""
     assert window.slice_fields["slice_name"].text() == "S8"
-
-
-def test_heights_folds_the_pad_and_leaving_unfolds_it(connected):
-    window = connected
-    window.pad.set_folded(False)
-    window._show_step("heights")
-    assert window.pad.folded
-    window._show_step("tip")
-    assert not window.pad.folded
-    window.pad.set_folded(True)
-    window._show_step("heights")
-    window._show_step("deck")
-    assert window.pad.folded             # as it was before
 
 
 def test_the_surface_line_names_the_calibration_taken(connected):

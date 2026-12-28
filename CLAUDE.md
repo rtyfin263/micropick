@@ -1084,9 +1084,9 @@ is never done. Heights is optional (`steps.OPTIONAL`: Next never gray, never
 opened on), done when every device on the deck has its surface touched
 (`slices.surface`, the Surface card: the tool over it - the picture's middle
 through the map over the microscope, else the slot's center - 10 mm over the Z
-stored, then Coarse, Finer, Finest as Dish bottom's, each begun on its step
-(1, 0.5, 0.1 mm) and changed on the card's own carousel, It touches up by that
-step, Save surface the Z then, the tool raised; over 3 mm from the one stored
+stored, then Coarse, Finer, Finest, each setting the jog pad's step (1, 0.5,
+0.1 mm, the status plate's STEP) which the pad changes, the card's Up, Down and
+It touches going by the pad's step, Save surface the Z then, the tool raised; over 3 mm from the one stored
 asked first; a surface typed on Deck's Heights card is as typed again, its
 `*_surface_at` None). A new step is added to `steps` with its needs. The robot's address is typed on Connect and saved into the main
 program's `settings.json` (`slices.address`, only `robot_host` and `robot_port`):
@@ -1107,8 +1107,7 @@ the microscope was the floor. Where the device's last Calibrate (`map_z_mm`,
 `lower_map_z_mm`) was made higher than the surface stored, its Z is the surface
 taken, as measured (`surface.reference`), by the floor, Move the tool over it and
 the Surface card's line ("· calibrated at Z 99.50"): a typed surface is often the
-default, far under it. Heights folds the jog pad while shown (the Surface card's
-Up and Down have steps of their own) and puts its fold back after. Picking says on its card while the heights are
+default, far under it. Picking says on its card while the heights are
 not all measured, Measure heights there, and asks once a program run before a
 cut, Cut anyway or Measure heights (`_heights_checked`). Deck is done with the microscope placed and no
 `deck.problems` (a labware the robot session should hold and does not, or one
