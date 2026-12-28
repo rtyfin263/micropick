@@ -13,10 +13,25 @@ from micropick.slices.store import SliceState
 def test_the_rack_carries_its_tip_length_in_its_name():
     rack = manual_tip.definition(59.3)
     assert rack.is_tiprack
-    assert rack.wells == [manual_tip.WELL]
+    assert rack.wells[0] == manual_tip.WELL
     assert rack.data["parameters"]["tipLength"] == 59.3
     again = manual_tip.definition_of(rack.load_name)
     assert again.data == rack.data
+
+
+def test_the_rack_is_as_dense_as_an_sbs_96_one():
+    # The robot records a pick-up's used tips only for such a rack: with A1
+    # alone its pickUpTip was never finished (the bench, 2026-12-28).
+    rack = manual_tip.definition(55.07)
+    wells = rack.data["wells"]
+    assert len(wells) == 96
+    assert rack.data["parameters"]["format"] == "96Standard"
+    assert wells["A2"]["x"] - wells["A1"]["x"] == pytest.approx(9.0)
+    assert wells["A1"]["y"] - wells["B1"]["y"] == pytest.approx(9.0)
+    assert wells["H12"]["x"] == pytest.approx(113.38)
+    assert wells["H12"]["y"] == pytest.approx(11.24)
+    assert rack.data["ordering"][0][0] == "A1"
+    assert rack.data["ordering"][0][7] == "H1"
 
 
 def test_another_load_name_is_no_manual_rack():

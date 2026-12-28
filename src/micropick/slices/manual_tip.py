@@ -62,8 +62,26 @@ LENGTH_RANGE_MM = (10.0, 120.0)
 PRESS_FALLBACK_MM = 20.0
 PRESS_MARGIN_MM = 1.0
 
-# The 300 µl tip rack's footprint and its first tip, which the robot needs
-# to place the well; only A1 is made.
+# The 300 µl tip rack's footprint and its 96 tips, A1 the one picked up. All
+# 96 are made: the robot's software (8.3) records a pick-up's used tips only
+# for a rack as dense as an SBS 96 one, and with a rack of A1 alone its
+# pickUpTip pressed and came back, then failed in that record and was never
+# finished, the robot answering nothing after (the bench, 2026-12-28:
+# "wells_covered_dense ... less dense than an SBS 96 standard").
+ROWS = "ABCDEFGH"
+COLUMNS = 12
+PITCH_MM = 9.0
+_A1 = {"x": 14.38, "y": 74.24, "z": 5.19}
+_ORDERING = [[f"{row}{column}" for row in ROWS]
+             for column in range(1, COLUMNS + 1)]
+_WELLS = {
+    f"{row}{column}": {
+        "depth": 59.3, "shape": "circular", "diameter": 5.23,
+        "totalLiquidVolume": 300,
+        "x": round(_A1["x"] + PITCH_MM * (column - 1), 2),
+        "y": round(_A1["y"] - PITCH_MM * r, 2),
+        "z": _A1["z"]}
+    for column in range(1, COLUMNS + 1) for r, row in enumerate(ROWS)}
 _RACK = {
     "schemaVersion": 2,
     "version": 1,
@@ -71,16 +89,15 @@ _RACK = {
     "metadata": {"displayName": "Manual tip", "displayCategory": "tipRack",
                  "displayVolumeUnits": "µL", "tags": []},
     "brand": {"brand": "micropick", "brandId": []},
-    "parameters": {"format": "irregular", "quirks": [], "isTiprack": True,
+    "parameters": {"format": "96Standard", "quirks": [], "isTiprack": True,
                    "isMagneticModuleCompatible": False},
-    "ordering": [[WELL]],
+    "ordering": _ORDERING,
     "cornerOffsetFromSlot": {"x": 0, "y": 0, "z": 0},
     "dimensions": {"xDimension": 127.76, "yDimension": 85.48,
                    "zDimension": 64.49},
-    "wells": {WELL: {"depth": 59.3, "shape": "circular", "diameter": 5.23,
-                     "totalLiquidVolume": 300, "x": 14.38, "y": 74.24,
-                     "z": 5.19}},
-    "groups": [{"metadata": {}, "wells": [WELL]}],
+    "wells": _WELLS,
+    "groups": [{"metadata": {}, "wells": [w for col in _ORDERING
+                                          for w in col]}],
 }
 
 
@@ -124,7 +141,7 @@ def definition(tip_length_mm: float) -> LabwareDefinition:
     data["parameters"]["tipLength"] = tip_length_mm
     return LabwareDefinition(load_name=load_name, namespace=NAMESPACE,
                              version=1, display_name="Manual tip",
-                             ordering=[[WELL]], data=data, source="local",
+                             ordering=copy.deepcopy(_ORDERING), data=data, source="local",
                              category="tipRack")
 
 
