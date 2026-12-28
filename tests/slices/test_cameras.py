@@ -3,9 +3,22 @@ most."""
 
 import sys
 
-from micropick.slices.cameras import (MODES, ROLES, assign, device_of,
-                                      mode_for, set_devices, spec_for)
-from micropick.slices.store import SliceState
+import pytest
+
+from micropick.slices.cameras import (
+    MODES,
+    ROLES,
+    assign,
+    device_of,
+    mode_for,
+    rotated,
+    rotation_of,
+    set_devices,
+    set_rotation,
+    spec_for,
+)
+from micropick.slices.rig import SliceRefused
+from micropick.slices.store import OverviewMatch, SliceState
 
 
 def test_the_bench_mode_when_the_device_offers_it():
@@ -64,3 +77,66 @@ def test_the_microscope_is_the_device_kept_before_there_were_three():
     set_devices(state, {"upper": "A", "lower": "B"})
     assert [device_of(state, role) for role in ROLES] == [
         "Digital Microscope", "A", "B"]
+
+
+class _Camera:
+    """A camera reading one 4000 x 3000 frame, its top left marked."""
+
+    resolution = (4000, 3000)
+    label = "underview_cam"
+
+    def __init__(self):
+        import numpy as np
+        self.frame = np.zeros((3000, 4000, 3), np.uint8)
+        self.frame[0, 0] = 255
+
+    def read(self):
+        return True, self.frame
+
+    def read_after(self, t, **kwargs):
+        return self.frame
+
+
+def test_a_quarter_turn_turns_the_frame_and_its_resolution():
+    turned = rotated(_Camera(), 270)
+    ok, frame = turned.read()
+    assert ok and frame.shape[:2] == (4000, 3000)
+    assert turned.resolution == (3000, 4000)
+    # Counterclockwise: the top left goes to the bottom left.
+    assert frame[3999, 0, 0] == 255
+    assert turned.read_after(0.0, skip=2).shape[:2] == (4000, 3000)
+    assert turned.label == "underview_cam"
+
+
+def test_no_turn_is_the_camera_itself():
+    camera = _Camera()
+    assert rotated(camera, 0) is camera
+
+
+def test_a_new_rotation_forgets_the_lower_map():
+    state = SliceState(lower_matrix=[[0.01, 0, 1], [0, 0.01, 2]],
+                       lower_map_resolution=(4000, 3000), lower_map_z_mm=70.0)
+    assert set_rotation(state, "lower", 270) == "Calibrate the lower camera again."
+    assert rotation_of(state, "lower") == 270
+    assert state.lower_matrix is None and state.lower_map_z_mm is None
+    assert set_rotation(state, "lower", 270) == ""
+    assert set_rotation(state, "lower", 0) == ""
+    assert state.rotations == {}
+
+
+def test_the_microscope_is_never_turned():
+    state = SliceState()
+    assert rotation_of(state, "microscope") == 0
+    with pytest.raises(ValueError):
+        set_rotation(state, "microscope", 90)
+
+
+def test_the_upper_camera_is_not_turned_under_its_overview():
+    state = SliceState(overview_pose=(1.0, 2.0, 3.0))
+    state.overview_match = OverviewMatch(matrix=[[1, 0, 0], [0, 1, 0]],
+                                         scale=1.0, turn_deg=0.0, score=0.5,
+                                         micro_size=(1600, 1200),
+                                         upper_size=(2592, 1944))
+    with pytest.raises(SliceRefused):
+        set_rotation(state, "upper", 90)
+    assert rotation_of(state, "upper") == 0

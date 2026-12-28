@@ -1118,7 +1118,12 @@ the upper one on the gantry; the lower one, here for the washing plate with the
 brush (counting its cuboids), shown whole, not at the main program's crop 0.5.
 Which device each is lives in `slices.json` (the microscope's `device`, as
 before), chosen in the Cameras card, a device one camera's at most (the other
-swaps, `cameras.assign`); their modes are the bench's (`cameras.MODES`). One
+swaps, `cameras.assign`); their modes are the bench's (`cameras.MODES`). The
+upper and the lower camera have a rotation there too (`cameras.Rotated`, by
+role in `SliceState.rotations`: the bench's lower camera is mounted a quarter
+turn clockwise), their frames turned as they are read, so the picture, a map
+and the count see one frame; a new one forgets the lower map and is refused
+for the upper under an overview. The microscope is never turned. One
 picture, switched by the buttons over it, only the camera shown open: three such
 streams are more than the USB takes. On the upper or lower camera's picture a
 click moves nothing and Calibrate is gray; no switch while a run holds the robot.

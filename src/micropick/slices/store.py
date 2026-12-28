@@ -99,6 +99,10 @@ class SliceState(BaseModel):
     upper_device: str | None = None
     lower_device: str | None = None
     shown: str = "microscope"                       # the camera on screen
+    # The upper and lower cameras' frames turned clockwise by this many
+    # degrees as they are read (`cameras.Rotated`), by role: a camera
+    # mounted turned on the rig. 0 when not kept.
+    rotations: dict[str, int] = Field(default_factory=dict)
     matrix: list[list[float]] | None = None         # 2 x 3, see calibration
     map_device: str | None = None
     map_resolution: tuple[int, int] | None = None

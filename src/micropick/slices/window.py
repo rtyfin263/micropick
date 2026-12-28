@@ -826,12 +826,14 @@ class SliceWindow(QMainWindow):
         return box
 
     def _camera_card(self) -> QWidget:
-        """Which attached device each camera is."""
+        """Which attached device each camera is, and how the upper and the
+        lower camera's frames are turned (`cameras.Rotated`)."""
         box = card(self)
         box.layout().addWidget(heading("Cameras", 3, box))
         grid = QGridLayout()
         grid.setColumnStretch(1, 1)
         self.devices = {}
+        self.rotations = {}
         for row, role in enumerate(ROLES):
             grid.addWidget(QLabel(NAMES[role], box), row, 0)
             chooser = select(box)
@@ -839,7 +841,18 @@ class SliceWindow(QMainWindow):
                 lambda _index, r=role: self._device_chosen(r))
             grid.addWidget(chooser, row, 1)
             self.devices[role] = chooser
+            if role not in cameras.ROTATABLE:
+                continue
+            turn = select(box)
+            turn.setToolTip("How this camera's picture is turned.")
+            for degrees in cameras.ROTATIONS:
+                turn.addItem(cameras.ROTATION_WORDS[degrees], degrees)
+            turn.activated.connect(
+                lambda _index, r=role: self._rotation_chosen(r))
+            grid.addWidget(turn, row, 2)
+            self.rotations[role] = turn
         box.layout().addLayout(grid)
+        self._show_rotations()
         return box
 
     def _deck_card(self) -> QWidget:
@@ -2319,6 +2332,36 @@ class SliceWindow(QMainWindow):
         if self.shown in changed:
             self._open_shown()
 
+    def _show_rotations(self) -> None:
+        for role, turn in self.rotations.items():
+            turn.setCurrentIndex(turn.findData(
+                cameras.rotation_of(self.state, role)))
+
+    def _rotation_chosen(self, role: str) -> None:
+        """`role`'s frames turned as chosen, its camera opened again if
+        shown. A map made on the old rotation is forgotten
+        (`cameras.set_rotation`)."""
+        degrees = self.rotations[role].currentData()
+        if self.rig.lease.holding_run:
+            self.refuse("Robot busy.")
+            self._show_rotations()
+            return
+        try:
+            said = cameras.set_rotation(self.state, role, degrees)
+        except SliceRefused as refused:
+            self.refuse(str(refused))
+            self._show_rotations()
+            return
+        self.rig._save()
+        log.info("%s camera rotated %d degrees", NAMES[role], degrees)
+        if said:
+            self.tell(said)
+        if role == self.shown:
+            # Opened again, so the frames come turned the new way.
+            self.device = None
+            self._open_shown()
+        self._refresh()
+
     def _show_role(self, role: str) -> None:
         """The buttons over the picture: `role`'s camera on screen."""
         if role == self.shown:
@@ -2354,13 +2397,14 @@ class SliceWindow(QMainWindow):
             self._refresh()
             return
         mock, robot = self.rig.mock, self.rig.api
+        degrees = cameras.rotation_of(self.state, role)
 
         def opened():
             if old is not None:
                 old.close()
             camera = (open_mock_camera(role, name, robot) if mock
                       else cameras.open_camera(role, name))
-            return role, name, camera
+            return role, name, cameras.rotated(camera, degrees)
 
         worker = Worker(opened, background=True, what="opening the camera")
         worker.finished.connect(self._camera_open)
@@ -2375,9 +2419,14 @@ class SliceWindow(QMainWindow):
         role, name, camera = opened
         self.camera, self.device, self.role = camera, name, role
         self.view.set_camera(camera)
-        # Another camera chosen while this one opened.
+        # Another camera, or another rotation, chosen while this one opened.
         if (role != self.shown
                 or name != cameras.device_of(self.state, self.shown)):
+            self._open_shown()
+            return
+        if getattr(camera, "degrees", 0) != cameras.rotation_of(self.state,
+                                                                  role):
+            self.device = None
             self._open_shown()
             return
         self._move_on()

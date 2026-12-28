@@ -1041,3 +1041,22 @@ def test_manual_is_a_tab_beside_picking_from_any_page(connected):
 def test_the_manual_tab_shows_a_triangle(connected):
     chips = connected.stage_bar.chips
     assert chips[-1].triangle and not any(c.triangle for c in chips[:-1])
+
+
+def test_the_lower_camera_turned_on_the_cameras_card(connected):
+    """A rotation chosen opens the shown camera again with its frames
+    turned, and is kept; the microscope has none to choose."""
+    window, app = connected, QApplication.instance()
+    assert "microscope" not in window.rotations
+    window._show_role("lower")
+    _until(app, lambda: window.camera is not None and window.role == "lower")
+    w, h = window.camera.resolution
+    turn = window.rotations["lower"]
+    turn.setCurrentIndex(turn.findData(270))
+    window._rotation_chosen("lower")
+    _until(app, lambda: window._opening is None and window.camera is not None
+           and getattr(window.camera, "degrees", 0) == 270)
+    assert window.camera.resolution == (h, w)
+    _until(app, lambda: window.camera.read()[0])
+    assert window.camera.read()[1].shape[:2] == (w, h)
+    assert window.state.rotations == {"lower": 270}
