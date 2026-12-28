@@ -35,7 +35,7 @@ from ..hardware.protocols import (
 from ..hardware.robot_lease import RobotLease
 from ..workflows import manual as moves
 from ..workflows.jog import JogController, Reached
-from ..workflows.motion import Motion
+from ..workflows.motion import Z_NOZZLE_TOP_MM, Motion
 from . import (
     approach,
     calibration,
@@ -69,6 +69,16 @@ log = logging.getLogger(__name__)
 RESOLUTION = (1600, 1200)
 # A robot session that can take commands.
 REUSABLE_STATUSES = ("idle", "running", "paused")
+# A current robot session the robot starts a new one over; any other is
+# stopped first (the robot refuses with `RunAlreadyActive`).
+ENDED_STATUSES = ("idle", "stopped", "failed", "succeeded")
+# A request the robot does not answer in this long is given up on. The
+# robot's own wait for a command has no end: a Drop in place it never
+# finished held the program, every button gray, until the robot was
+# switched off (2026-12-28).
+ROBOT_TIMEOUT_S = 120.0
+# How long a stopped robot session is waited for.
+STOP_WAIT_S = 30.0
 BLOW_OUT_RATE = 50.0
 RETURN_ABOVE_MM = 10.0
 DEFAULT_TIP_UL = 300.0
@@ -215,7 +225,8 @@ class Rig:
             from opentrons_api import ot2_api
             self.api = ot2_api.OpentronsAPI(
                 host=self._host,
-                port=None if self._host and ":" in self._host else self._port)
+                port=None if self._host and ":" in self._host else self._port,
+                timeout=ROBOT_TIMEOUT_S)
             log.info("connecting to the robot at %s", self.api.BASE_URL)
         return self.api
 
@@ -252,6 +263,7 @@ class Rig:
             api.home_robot()
         else:
             log.info("%s", robot_clock.sync_clock(api))
+            self._end_active_run(api)
             api.create_run(verbose=False)
             labware.ensure_definitions(api, verbose=False)
             api.load_pipette(verbose=False)
@@ -266,6 +278,37 @@ class Rig:
                 except (LabwareError, SliceRefused) as exc:
                     log.error("slot %s: %s", slot, exc)
         return Reached(xyz(api), "Robot homed.")
+
+    def _end_active_run(self, api) -> None:
+        """The robot's current session stopped, when it is one the robot
+        will not start another over: a command it never finished keeps it
+        running. The robot stops what it does. Blocking."""
+        import requests
+        run = self._current_run()
+        if run is None or run.get("status") in ENDED_STATUSES:
+            return
+        log.warning("robot session %s is %s: stopping it", run.get("id"),
+                    run.get("status"))
+        if run.get("status") != "stop-requested":
+            response = requests.post(
+                f"{api.BASE_URL}/runs/{run['id']}/actions",
+                headers=api.HEADERS, json={"data": {"actionType": "stop"}},
+                timeout=ROBOT_TIMEOUT_S)
+            if not 200 <= response.status_code < 300:
+                log.error("stopping robot session %s: %s", run.get("id"),
+                          response.text)
+                raise SliceRefused("The robot's last session could not be "
+                                   "stopped. Switch the robot off and on.")
+        deadline = time.monotonic() + STOP_WAIT_S
+        while True:
+            run = self._current_run()
+            if run is None or run.get("status") in ENDED_STATUSES:
+                log.info("robot session stopped")
+                return
+            if time.monotonic() > deadline:
+                raise SliceRefused("The robot's last session did not stop. "
+                                   "Switch the robot off and on.")
+            time.sleep(0.5)
 
     def _start(self, run: dict) -> None:
         self.run_id = run.get("id")
@@ -571,10 +614,11 @@ class Rig:
 
     def register_manual_tip(self, length_mm: float) -> Reached:
         """Tell the robot that a tip of `length_mm` below the nozzle was put
-        on by hand: the head straight up where it stands, then a pickUpTip
-        of the manual tip's rack there, in the air (`manual_tip`). Refused
-        over a tip the robot holds, or a tip state not known. **Moves the
-        head up.**"""
+        on by hand: the head straight up by the pick-up's press
+        (`manual_tip.press_mm`), then a pickUpTip of the manual tip's rack
+        there, so the press comes down to where the tool stood and no lower
+        (`manual_tip`). Refused over a tip the robot holds, or a tip state
+        not known. **Moves the head up and down by the press.**"""
         low, high = manual_tip.LENGTH_RANGE_MM
         length_mm = float(length_mm)
         if not low <= length_mm <= high:
@@ -587,16 +631,31 @@ class Rig:
         rack_length = manual_tip.rack_tip_length(length_mm,
                                                  state.manual_tip_overlap_mm)
         slot = state.manual_tip_slot
-        self.motion.rise()
+        start = self.pose()
+        press = self._press_mm()
+        # No higher than the bare nozzle may go: near the top, nothing is
+        # under the press.
+        up = min(float(start[2]) + press, Z_NOZZLE_TOP_MM - 1.0)
+        pressed_from = self.motion.to_height(up)
+        log.info("manual tip: Z %.2f, up %.2f mm to Z %.2f to press",
+                 start[2], press, pressed_from[2])
         entry = self._put(manual_tip.definition(rack_length), slot)
-        offset = manual_tip.pick_up_offset(self.pose(), slot,
+        offset = manual_tip.pick_up_offset(pressed_from, slot,
                                            entry.offset or (0.0, 0.0, 0.0))
         try:
+            # Straight there first: the pick-up then starts in its own
+            # well, and no arc of the robot's takes the head up over the
+            # deck.
+            require_ok(self.api.move_to_well(
+                entry.labware_id, manual_tip.WELL, offset=offset,
+                force_direct=True, verbose=False), "register the manual tip")
             require_ok(self.api.pick_up_tip(entry.labware_id, manual_tip.WELL,
                                             offset, verbose=False),
                        "register the manual tip")
         finally:
             self.read_tip()
+        log.info("manual tip: the tool's end at Z %.2f after the pick-up",
+                 self.pose()[2])
         state.manual_tip_length_mm = length_mm
         said = f"Manual tip on: {length_mm:.2f} mm."
         held = self.tip.length
@@ -610,6 +669,31 @@ class Rig:
                         state.manual_tip_overlap_mm)
         self._save()
         return self._reached(said)
+
+    def _press_mm(self) -> float:
+        """How far the pick-up presses, from the attached pipette's settings
+        on the robot (`manual_tip.press_mm`). Moves nothing."""
+        if self.mock:
+            return manual_tip.press_mm(None)
+        import requests
+        api = self._client()
+        try:
+            attached = requests.get(f"{api.BASE_URL}/pipettes",
+                                    headers=api.HEADERS,
+                                    timeout=ROBOT_TIMEOUT_S).json()
+            serial = (attached.get("left") or {}).get("id")
+            settings = requests.get(f"{api.BASE_URL}/settings/pipettes",
+                                    headers=api.HEADERS,
+                                    timeout=ROBOT_TIMEOUT_S).json()
+            fields = (settings.get(serial) or {}).get("fields")
+        except Exception as exc:                     # noqa: BLE001
+            log.warning("the pipette's pick-up settings: %s", exc)
+            fields = None
+        press = manual_tip.press_mm(fields)
+        if not fields:
+            log.warning("the pipette's pick-up settings not read: a press "
+                        "of %.1f mm taken", press)
+        return press
 
     def drop_in_place(self) -> Reached:
         try:

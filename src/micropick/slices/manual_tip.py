@@ -4,10 +4,12 @@ The robot holds a tip only after a `pickUpTip` of its own: with a tip put on
 by hand it holds none, and refuses to aspirate, dispense or blow out, and its
 Z is the bare nozzle's, so the jog envelope lets the tool's end into the
 deck. So once the operator says the tip is on, the robot is given a
-`pickUpTip` done in the air (`Rig.register_manual_tip`): the head straight up
-at its travel height, then a pickUpTip of a rack made here for the tool, its
-well's offset putting the nozzle where it already is. The pick-up's press
-goes down a little there, high over the deck, and touches nothing.
+`pickUpTip` (`Rig.register_manual_tip`) of a rack made here for the tool, its
+well's offset putting the nozzle where it already is. The pick-up presses
+down and comes back: the head is first taken straight up by that press
+(`press_mm`, the pipette's own pick-up settings), so the press ends where
+the tool stood and never under it. The operator asked for the head not to
+go up to the travel height for this (2026-12-28).
 
 How long the robot takes the tip to be is the rack's `tipLength` less an
 overlap of the robot's own, which this program cannot know for a rack it
@@ -30,9 +32,21 @@ import numpy as np
 from ..config.labware import LabwareDefinition
 from ..core.deck import slot_corner
 
-__all__ = ["DEFAULT_LENGTH_MM", "DEFAULT_OVERLAP_MM", "LENGTH_RANGE_MM",
-           "PREFIX", "WELL", "definition", "definition_of", "is_manual",
-           "pick_up_offset", "rack_tip_length"]
+__all__ = [
+    "DEFAULT_LENGTH_MM",
+    "DEFAULT_OVERLAP_MM",
+    "LENGTH_RANGE_MM",
+    "PREFIX",
+    "PRESS_FALLBACK_MM",
+    "PRESS_MARGIN_MM",
+    "WELL",
+    "definition",
+    "definition_of",
+    "is_manual",
+    "pick_up_offset",
+    "press_mm",
+    "rack_tip_length",
+]
 
 PREFIX = "micropick_manual_tip_"
 NAMESPACE = "custom_beta"
@@ -42,6 +56,11 @@ WELL = "A1"
 DEFAULT_LENGTH_MM = 47.6
 DEFAULT_OVERLAP_MM = 7.47
 LENGTH_RANGE_MM = (10.0, 120.0)
+# How far the pick-up presses down, when the pipette's settings cannot be
+# read: more than a GEN2 single's, so the press still ends over where the
+# tool stood. And a margin over the settings' own.
+PRESS_FALLBACK_MM = 20.0
+PRESS_MARGIN_MM = 1.0
 
 # The 300 µl tip rack's footprint and its first tip, which the robot needs
 # to place the well; only A1 is made.
@@ -63,6 +82,31 @@ _RACK = {
                      "z": 5.19}},
     "groups": [{"metadata": {}, "wells": [WELL]}],
 }
+
+
+def _value(fields: dict, name: str):
+    field = fields.get(name) or {}
+    value = field.get("value")
+    return field.get("default") if value is None else value
+
+
+def press_mm(fields: dict | None) -> float:
+    """How far down a pick-up presses, the margin added: the deepest of its
+    presses, each `pickUpIncrement` deeper than the one before, from the
+    robot's pipette settings (`/settings/pipettes`, a pipette's "fields").
+    `PRESS_FALLBACK_MM` when they say nothing of it."""
+    if not fields:
+        return PRESS_FALLBACK_MM
+    try:
+        distance = float(_value(fields, "pickUpDistance"))
+        increment = float(_value(fields, "pickUpIncrement") or 0.0)
+        presses = int(_value(fields, "pickUpPresses") or 1)
+    except (TypeError, ValueError):
+        return PRESS_FALLBACK_MM
+    deepest = distance + increment * max(presses - 1, 0)
+    if not 0.0 < deepest < 50.0:
+        return PRESS_FALLBACK_MM
+    return deepest + PRESS_MARGIN_MM
 
 
 def rack_tip_length(length_mm: float, overlap_mm: float) -> float:

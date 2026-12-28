@@ -27,6 +27,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import requests
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QDoubleValidator, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup,
@@ -102,6 +103,10 @@ OWN_KEYS = (("B", "Blow out", "_blow_out"),
             ("G", "Go to the well", "_go_to_well"),
             ("S", "Save frame", "_save_frame"))
 # Picking with the surfaces as typed (`surface.floors`).
+# A command the robot did not finish in `rig.ROBOT_TIMEOUT_S`: it may still
+# be doing it, and its session not take another.
+ROBOT_SLOW = ("The robot did not finish in time. If it stays stuck, Home "
+              "starts a new robot session.")
 HEIGHTS_WORDS = "Heights not measured. A jog stops 2 mm under the typed surfaces."
 HEIGHTS_ASK = ("The microscope's and the lower camera's surfaces are as typed, "
                "not measured. Cut anyway?")
@@ -1749,6 +1754,9 @@ class SliceWindow(QMainWindow):
         show_toast(self, text)
 
     def refuse(self, text: str) -> None:
+        # Into the log too: what the operator was told is what is asked
+        # about afterwards.
+        log.info("refused: %s", text)
         show_toast(self, text, refusal=True)
 
     def _run(self, fn, what: str, *, run: bool = False, then=None,
@@ -1764,9 +1772,12 @@ class SliceWindow(QMainWindow):
         worker = Worker(fn, lease=lease, what=what, **kwargs)
         worker.finished.connect(self._job_done)
         worker.failed.connect(self._job_failed)
+        # A failure's traceback, and anything the job says, into the log.
+        worker.message.connect(lambda text: log.info("%s: %s", what, text))
         self._worker = worker
         self._then = then
         self._stopped_at = None
+        log.info("start: %s", what)
         worker.start()
         self._refresh()
         return True
@@ -1792,6 +1803,10 @@ class SliceWindow(QMainWindow):
 
     def _job_failed(self, reason: str) -> None:
         error = getattr(self._worker, "error", None)
+        if isinstance(error, requests.ReadTimeout):
+            reason = ROBOT_SLOW
+        log.warning("failed: %s: %s", getattr(self._worker, "what", ""),
+                    reason)
         self._job_ended()
         self._halt()
         self._target = None

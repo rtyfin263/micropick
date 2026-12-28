@@ -1130,14 +1130,20 @@ click moves nothing and Calibrate is gray; no switch while a run holds the robot
 
 There is no tip pick-up: the tip (the tool) is put on by hand. Manual tip on asks
 ("Is the manual tip on?") and then tells the robot (`Rig.register_manual_tip`,
-`slices.manual_tip`): the head straight up where it stands (`Motion.rise`), then a
-pickUpTip in the air there of a one-tip rack made here, its tipLength in its load
-name (the length typed, "Tip length, mm", 300 µl tip's at the start, plus the
+`slices.manual_tip`): the head straight up by the pick-up's press
+(`manual_tip.press_mm`: the pipette's settings on the robot, else 20 mm), never to
+the travel height, then a pickUpTip there from its own well, moved to straight, of
+a one-tip rack made here, so the press ends where the tool stood; its tipLength in
+its load name (the length typed, "Tip length, mm", 47.6 at the start, plus the
 robot's overlap last seen, which is read back and kept: the robot's own length is
 what holds). Without it the robot refuses to aspirate and its Z is the bare
 nozzle's. Manual tip on is clickable only while the robot knows no tip is on,
 Drop in place and Drop in trash only while it knows one is. The rack is never in
-the deck a new robot session loads.
+the deck a new robot session loads. A request to the robot is given up on after
+`rig.ROBOT_TIMEOUT_S` (its own wait has no end: a Drop in place it never finished
+held every button gray), said as `window.ROBOT_SLOW`; a new robot session first
+stops a current one the robot will not start another over (`Rig._end_active_run`,
+else `RunAlreadyActive`). A job's start, failure and every refusal go into the log.
 
 The grid a slice was chopped into (`slices.grid`, the Work page's Grid card,
 SLICE_PLAN §6 block 1): the cuboids' size (0.4 or 0.25 mm, or typed) and the

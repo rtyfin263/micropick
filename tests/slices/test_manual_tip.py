@@ -95,3 +95,31 @@ def test_the_robots_own_length_is_said_and_kept_for_next_time(rig,
     assert rig.state.manual_tip_overlap_mm == pytest.approx(9.7)
     assert manual_tip.rack_tip_length(
         51.83, rig.state.manual_tip_overlap_mm) == pytest.approx(61.53)
+
+
+def test_the_press_is_the_pipettes_deepest_and_a_margin():
+    fields = {"pickUpDistance": {"value": None, "default": 17.0},
+              "pickUpIncrement": {"value": 1.0},
+              "pickUpPresses": {"value": 3}}
+    assert manual_tip.press_mm(fields) == pytest.approx(
+        17.0 + 2 * 1.0 + manual_tip.PRESS_MARGIN_MM)
+
+
+@pytest.mark.parametrize("fields", [None, {}, {"pickUpDistance": {}},
+                                    {"pickUpDistance": {"value": 400}}])
+def test_settings_not_read_take_the_deep_press(fields):
+    assert manual_tip.press_mm(fields) == manual_tip.PRESS_FALLBACK_MM
+
+
+def test_the_head_goes_up_by_the_press_and_no_higher(rig):
+    """B (2026-12-28): up by the press, not to the travel height, and the
+    pick-up from its own well, straight."""
+    rig.api.move_to_coordinates((150.0, 150.0, 120.0), force_direct=True)
+    rig.register_manual_tip(60.0)
+    rose = [call for call in rig.api.calls if call[0] == "move_to_well"]
+    assert rose and rig.api.well_offset is not None
+    nozzle = (np.asarray(manual_tip.well_top(rig.state.manual_tip_slot))
+              + np.asarray(rig.api.well_offset))
+    assert nozzle[2] == pytest.approx(120.0 + manual_tip.PRESS_FALLBACK_MM,
+                                      abs=0.01)
+    assert nozzle[:2] == pytest.approx((150.0, 150.0), abs=0.01)

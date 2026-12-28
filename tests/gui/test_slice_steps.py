@@ -1060,3 +1060,28 @@ def test_the_lower_camera_turned_on_the_cameras_card(connected):
     _until(app, lambda: window.camera.read()[0])
     assert window.camera.read()[1].shape[:2] == (w, h)
     assert window.state.rotations == {"lower": 270}
+
+
+def test_a_robot_that_does_not_finish_frees_the_window(connected,
+                                                       monkeypatch, caplog):
+    """A request given up on ends the job: the robot free again, said in
+    words, the failure in the log."""
+    import logging
+
+    import requests
+
+    from micropick.slices.window import ROBOT_SLOW
+    window, app = connected, QApplication.instance()
+    said = []
+    monkeypatch.setattr(window, "refuse", said.append)
+
+    def stuck():
+        raise requests.ReadTimeout("read timed out")
+
+    with caplog.at_level(logging.INFO, logger="micropick.slices.window"):
+        assert window._run(stuck, "dropping the tip")
+        _until(app, lambda: window._worker is None)
+    assert said == [ROBOT_SLOW]
+    assert not window.rig.lease.busy
+    assert "failed: dropping the tip" in caplog.text
+    assert "start: dropping the tip" in caplog.text
