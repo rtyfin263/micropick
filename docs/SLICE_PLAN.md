@@ -271,6 +271,8 @@ PTFE 膜碎片泡水後是透明的。可能的辨識方式依優先順序為偏
   - 然後 Coarse 1 mm → Finer 0.5 mm → Finest 0.1 mm：每段用 Up / Down 往下，碰到按 It touches（往上一個該段的步長，換下一段），最後一段按 **Save surface**，存目前的 Z，工具直接往上升。跟原本存的差超過 3 mm 會先問。
   - 存的值會同步到 Deck 頁 Heights 卡片的欄位；在那裡手動改數字，就回到「typed」。
   - 這一步可以跳過：Next 一直可以按，程式開啟時也不會停在這一步。所有放在 deck 上的裝置都量過才打勾。需要工具裝著（沒裝時顯示 Put the tool on first.）。
+- **（2026-12-28 完成，未上機）jog 的地板**：顯微鏡和下方相機的表面也是 jog 往下的底線，範圍是它們那一格（加 3 mm 邊）：量過的表面下 1 mm，手打的表面下 2 mm（`surface.floors`，`Rig.jog_limits`）。原本 jog 在顯微鏡上方可以一路降到 deck 的 Z 0.1。只限 jog，Cut、Wash 等程式自己的移動照它們自己的高度。手打的值比真的表面高超過 2 mm 時，Heights 碰不到表面（停在 "Stopped over the microscope in slot N."），回 Deck 的 Heights 卡把數字改低。
+- Heights 沒量完時，Picking 卡上一直顯示 "Heights not measured. A jog stops 2 mm under the typed surfaces."（**Measure heights** 按鈕到 Heights），程式每次開啟後第一次 Cut 前問一次：Cut anyway / Measure heights / Cancel。
 
 ### 頁面與撿取順序（2026-12-17 討論定案，未上機）
 

@@ -15,7 +15,7 @@ import logging
 import math
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
 import numpy as np
@@ -270,7 +270,7 @@ class Rig:
     def _start(self, run: dict) -> None:
         self.run_id = run.get("id")
         self.motion.set_robot(self.api)
-        self.jog = JogController(self.api, limits=self.motion.envelope)
+        self.jog = JogController(self.api, limits=self.jog_limits())
         self._register_platforms()
         self.labware = labware.loaded_labware(self.api)
         self.read_tip()
@@ -321,7 +321,7 @@ class Rig:
         for module in self.platforms():
             self.api.add_slot_offsets(list(module.slots), tuple(module.offset))
         if self.jog is not None:
-            self.jog.limits = self.motion.envelope
+            self.jog.limits = self.jog_limits()
 
     def set_platforms(self, slots: list[int], height_mm: float) -> None:
         """A platform's height attaches to labware as it is loaded, so what
@@ -542,7 +542,7 @@ class Rig:
             self._save()
         self.motion.tip_changed(self.tip)
         if self.jog is not None:
-            self.jog.limits = self.motion.envelope
+            self.jog.limits = self.jog_limits()
         return self.tip
 
     @property
@@ -1570,6 +1570,17 @@ class Rig:
                  residual, gap, back.angle_deg)
         return Reached(pose, said)
 
+    def jog_limits(self):
+        """The jog envelope (`Motion.envelope`) with a floor over each
+        device on the deck, under its surface (`surface.floors`). Only a jog
+        step's: the program's own moves go by their own heights."""
+        limits = self.motion.envelope
+        return replace(limits, floors=(*limits.floors,
+                                       *surface.floors(self.state)))
+
     def _save(self) -> None:
         with self._lock:
             save_state(self.state)
+        # A device placed or a surface typed or touched moves its floor.
+        if self.jog is not None:
+            self.jog.limits = self.jog_limits()

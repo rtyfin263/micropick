@@ -1098,8 +1098,13 @@ Microscope, the Lower camera, a labware or nothing, and a switch On a platform
 from what stands there, never a setting: the microscope's slot is the slice's,
 the lower camera's the washing plate's. The two devices are this program's,
 never told to the robot, each in one slot at most, a labware there taken off;
-each has a surface Z typed on the Heights card until step 4 measures it, and no
-part of the jog envelope. Deck is done with the microscope placed and no
+each has a surface Z typed on the Heights card until step 4 measures it. A jog
+step stops over its slot 1 mm under a surface measured, 2 mm under one typed
+(`surface.floors`, `Rig.jog_limits`: only the jog's envelope, never `Motion`'s,
+so the program's own moves go by their own heights); without it the deck under
+the microscope was the floor. Picking says on its card while the heights are
+not all measured, Measure heights there, and asks once a program run before a
+cut, Cut anyway or Measure heights (`_heights_checked`). Deck is done with the microscope placed and no
 `deck.problems` (a labware the robot session should hold and does not, or one
 where a device stands). A page worked on stays shown when it becomes done.
 

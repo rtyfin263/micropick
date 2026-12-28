@@ -646,9 +646,15 @@ def test_the_overview_names_the_cuboids_over_the_whole_slice(
         lambda t, skip=0, timeout=2.0: frames["microscope"].copy())
     said = []
     window.refuse = said.append
+    # The heights not measured: said on the card, asked once before a cut.
+    assert not window.heights_banner.isHidden()
+    heights_asked = []
+    monkeypatch.setattr(window, "_ask_heights",
+                        lambda: heights_asked.append(1) or "cut")
     window.cut_button.click()
     _until(app, lambda: window._worker is None, timeout=20.0)
     assert said == []
+    assert heights_asked == [1]
     del window.refuse
     assert window._pose[2] == pytest.approx(70.0 - 0.02 + 0.2, abs=0.01)
     u, v = next(cell for cell in window._grid.cells
@@ -913,6 +919,40 @@ def test_a_slice_is_named_with_the_slices_before_and_after(app, connected,
     assert window.state.slice_before == "S7"
     assert window.state.slice_after == ""
     assert window.slice_fields["slice_name"].text() == "S8"
+
+
+def test_picking_asks_once_with_the_heights_not_measured(connected,
+                                                        monkeypatch):
+    window = connected
+    window.rig.set_slot(8, "microscope", False)
+    answers = ["", "measure", "cut"]
+    asked = []
+
+    def ask():
+        asked.append(1)
+        return answers[len(asked) - 1]
+
+    monkeypatch.setattr(window, "_ask_heights", ask)
+    window._show_step("picking", force=True)
+    assert not window._heights_checked()           # canceled
+    assert window.step == "picking"
+    assert not window._heights_checked()           # to Heights
+    assert window.step == "heights"
+    assert window._heights_checked()               # cut anyway
+    assert window._heights_checked()               # not asked again
+    assert len(asked) == 3
+
+
+def test_measured_heights_are_not_asked_about(connected, monkeypatch):
+    window = connected
+    window.rig.set_slot(8, "microscope", False)
+    from datetime import datetime, timezone
+    window.state.microscope_surface_at = datetime.now(timezone.utc)
+    monkeypatch.setattr(window, "_ask_heights", lambda: pytest.fail("asked"))
+    assert window._heights_checked()
+    window._show_step("picking", force=True)
+    window._refresh()
+    assert window.heights_banner.isHidden()
 
 
 def test_manual_is_a_tab_beside_picking_from_any_page(connected):

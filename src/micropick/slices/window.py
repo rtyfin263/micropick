@@ -100,6 +100,10 @@ OWN_KEYS = (("B", "Blow out", "_blow_out"),
             ("R", "Return over the aspirate point", "_return"),
             ("G", "Go to the well", "_go_to_well"),
             ("S", "Save frame", "_save_frame"))
+# Picking with the surfaces as typed (`surface.floors`).
+HEIGHTS_WORDS = "Heights not measured. A jog stops 2 mm under the typed surfaces."
+HEIGHTS_ASK = ("The microscope's and the lower camera's surfaces are as typed, "
+               "not measured. Cut anyway?")
 MOUSE_HELP = ("Click   tool goes there", "Right-click   go to sample",
               "Wheel   zoom", "Middle drag   pan", "Double-click   fit")
 # Under a device's name in a slot's list: what its slot is for.
@@ -607,6 +611,9 @@ class SliceWindow(QMainWindow):
         # picture to be looked at again once Picking is shown.
         self._manual_return = "picking"
         self._manual_pending = False
+        # Cutting with the heights not measured, once agreed to: for as
+        # long as the program runs.
+        self._heights_agreed = False
         self._manual_check_due = False
         self._move_timer = QTimer(self)
         self._move_timer.setInterval(MOVE_LOOK_MS)
@@ -1290,6 +1297,13 @@ class SliceWindow(QMainWindow):
         box = card(self)
         column = box.layout()
         column.addWidget(heading("Picking", 3, box))
+        # Heights is optional, so picking may start with the surfaces as
+        # typed: said while it is so, the floors a jog stops at lower.
+        self.heights_banner = Banner(HEIGHTS_WORDS, "warn", box)
+        self.heights_banner.add_action("Measure heights").clicked.connect(
+            lambda _on=False: self._show_step("heights"))
+        self.heights_banner.hide()
+        column.addWidget(self.heights_banner)
         self.picking_line = muted_label("", box)
         self.picking_line.setWordWrap(True)
         reserve(self.picking_line)
@@ -3208,6 +3222,8 @@ class SliceWindow(QMainWindow):
         if problem:
             self.refuse(problem)
             return
+        if not self._heights_checked():
+            return
         pixel_map = self._microscope_map()
         u, v = target.cell.corners[2]
         xy = tuple(float(c) for c in pixel_map.robot(u, v))
@@ -3219,6 +3235,31 @@ class SliceWindow(QMainWindow):
         self._run(self.rig.cut_free, f"cutting {target.name}", run=True,
                   then=lambda _result: self._advance("cut"),
                   xy=xy, camera=self.camera, target=looked)
+
+    def _heights_checked(self) -> bool:
+        """Before a cut with the surfaces not all measured, asked once
+        while the program runs: cut anyway, or to Heights."""
+        if self._heights_agreed or surface.all_measured(self.state):
+            return True
+        answer = self._ask_heights()
+        if answer == "cut":
+            self._heights_agreed = True
+            return True
+        if answer == "measure":
+            self._show_step("heights")
+        return False
+
+    def _ask_heights(self) -> str:
+        """"cut", "measure" or "" (canceled)."""
+        box = QMessageBox(QMessageBox.Icon.Warning, "Heights not measured",
+                          HEIGHTS_ASK, parent=self)
+        cut = box.addButton("Cut anyway", QMessageBox.ButtonRole.AcceptRole)
+        measure = box.addButton("Measure heights",
+                                QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(measure)
+        box.exec()
+        return {cut: "cut", measure: "measure"}.get(box.clickedButton(), "")
 
     def _frame_of_grid(self):
         """The picture the grid shown was found on, or None."""
@@ -3830,6 +3871,7 @@ class SliceWindow(QMainWindow):
         else:
             words = "Paused."
         self.picking_line.setText(words)
+        self.heights_banner.setVisible(not surface.all_measured(self.state))
         choice = self._choice()
         target = self._next_target()
         left = self._left_in_middle()
