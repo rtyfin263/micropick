@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 import pytest
 
-from micropick.slices.corner import MIN_ANGLE_DEG, find_corner
+from micropick.slices.corner import MIN_ANGLE_DEG, corner_refusal, find_corner
 
 DATA = Path(__file__).with_name("data")
 
@@ -59,3 +59,8 @@ def test_gray_and_blank_frames():
     gray = cv2.cvtColor(photo("corner_center"), cv2.COLOR_BGR2GRAY)
     assert find_corner(gray) is not None
     assert find_corner(np.zeros((1200, 1600), np.uint8)) is None
+
+
+def test_a_frame_with_no_blade_says_why():
+    blank = np.full((1200, 1600), 128, np.uint8)
+    assert corner_refusal(blank) == "no up and across edge"

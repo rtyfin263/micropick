@@ -38,6 +38,7 @@ __all__ = [
     "MIN_SHARPNESS",
     "Corner",
     "Line",
+    "corner_refusal",
     "find_corner",
 ]
 
@@ -195,27 +196,46 @@ def _outward(edges: np.ndarray, line: Line, corner: np.ndarray
 def find_corner(frame: np.ndarray) -> Corner | None:
     """The L's corner in `frame` (BGR or gray), or None when there is no
     such L in it."""
+    return _look(frame)[0]
+
+
+def corner_refusal(frame: np.ndarray) -> str:
+    """Why `find_corner` finds no corner in `frame`, for the log, or "".
+    Calibrate lost the blade at a point with no word of why (the bench,
+    2026-12-28)."""
+    return _look(frame)[1]
+
+
+def _look(frame: np.ndarray) -> tuple[Corner | None, str]:
     gray = _gray(frame)
     edges = cv2.Canny(cv2.GaussianBlur(gray, (5, 5), 0), *_CANNY)
     band = BAND_DEG
     up = _strongest(edges, ((0.0, band), (180.0 - band, 180.0)))
     across = _strongest(edges, ((90.0 - band, 90.0 + band),))
     if up is None or across is None:
-        return None
+        missing = " and ".join(name for name, line in
+                               (("up", up), ("across", across))
+                               if line is None)
+        return None, f"no {missing} edge"
     up, across = _refit(edges, up), _refit(edges, across)
     if min(up.support, across.support) < MIN_SUPPORT_PX:
-        return None
+        return None, (f"edges too short: up {up.support:.0f} px, across "
+                      f"{across.support:.0f} px, {MIN_SUPPORT_PX} needed")
     point = _crossing(across, up)
     if point is None:
-        return None
+        return None, "the edges do not cross"
     height, width = gray.shape
     if not (0 <= point[0] < width and 0 <= point[1] < height):
-        return None
+        return None, (f"the edges cross outside the picture, at "
+                      f"({point[0]:.0f}, {point[1]:.0f})")
     sharpness = (_sharpness(gray, across, point), _sharpness(gray, up, point))
     corner = Corner(across, up, (float(point[0]), float(point[1])), sharpness,
                     _outward(edges, across, point), _outward(edges, up, point))
+    where = f"at ({point[0]:.0f}, {point[1]:.0f})"
     if corner.angle_deg < MIN_ANGLE_DEG:
-        return None
+        return None, (f"edges {corner.angle_deg:.1f}° apart {where}, "
+                      f"{MIN_ANGLE_DEG:g} needed")
     if min(sharpness) < MIN_SHARPNESS:
-        return None
-    return corner
+        return None, (f"edges soft {where}: across {sharpness[0]:.2f}, up "
+                      f"{sharpness[1]:.2f}, {MIN_SHARPNESS} needed")
+    return corner, ""

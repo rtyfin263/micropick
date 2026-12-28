@@ -52,6 +52,9 @@ from . import (
     surface,
     tool,
 )
+from . import (
+    corner as corner_module,
+)
 from .calibration import CalibrationRefused, PixelToRobot
 from .store import Placement, SliceState, save_state
 
@@ -1469,6 +1472,28 @@ class Rig:
         frame = camera.read_after(time.monotonic(), skip=FRAMES_AFTER_SETTLING)
         return calibration.find_corner(frame)
 
+    def _why_lost(self, camera, where: str, reached) -> None:
+        """Why the corner was not found, into the log, and the picture
+        saved beside the log, for a calibration that lost the blade."""
+        try:
+            frame = camera.read_after(time.monotonic(),
+                                      skip=FRAMES_AFTER_SETTLING)
+            why = corner_module.corner_refusal(frame)
+            log.error("calibrate: blade lost at %s, robot (%.3f, %.3f): %s",
+                      where, reached[0], reached[1], why or "found again")
+            if self.mock or frame is None:
+                return
+            import cv2
+
+            from .. import paths
+            name = (f"blade-lost-{datetime.now():%Y%m%d-%H%M%S}-"
+                    f"{where.replace(' ', '')}.png")
+            target = paths.logs_dir() / name
+            cv2.imwrite(str(target), frame)
+            log.error("calibrate: the picture is %s", target)
+        except Exception as exc:                     # noqa: BLE001
+            log.warning("calibrate: why the blade was lost: %s", exc)
+
     def focus(self, camera, *, cancel: threading.Event) -> Reached:
         """The tool to the height where the blade is sharpest: down through
         `focus.RANGE_MM` either side of where it stands, from the top, each
@@ -1692,6 +1717,7 @@ class Rig:
                 reached = self.motion.slide_to(xy)
                 seen = self._corner_at(camera)
                 if seen is None:
+                    self._why_lost(camera, f"point {number}", reached)
                     raise CalibrationRefused(
                         f"The blade was lost at point {number}. Nothing was "
                         f"saved.")
