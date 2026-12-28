@@ -334,6 +334,15 @@ def test_a_surface_is_touched_stage_by_stage(app, connected, monkeypatch):
     window._refresh()
     assert window._stage == 0
     assert window.stage_line.text().startswith("1. Coarse: 1 mm steps.")
+    # The stage's step changed on the card: Down goes by it, the line says it.
+    window.surface_steps.set_step(2.0, emit=True)
+    assert window.stage_line.text().startswith("1. Coarse: 2 mm steps.")
+    z = window.rig.pose()[2]
+    window.surface_down.click()
+    _until_free(app, window)
+    assert window.rig.pose()[2] == pytest.approx(z - 2.0, abs=0.01)
+    window.surface_up.click()
+    _until_free(app, window)
     for _ in range(len(surface.STAGES) - 1):
         window.surface_down.click()
         _until_free(app, window)
@@ -341,6 +350,8 @@ def test_a_surface_is_touched_stage_by_stage(app, connected, monkeypatch):
         _until_free(app, window)
         window._refresh()
     assert window.touch_button.text() == "Save surface"
+    # Each stage begins on its own step.
+    assert window.surface_steps.step == pytest.approx(surface.STAGES[-1][1])
     window.surface_down.click()
     _until_free(app, window)
     window._refresh()

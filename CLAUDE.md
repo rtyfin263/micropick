@@ -1084,7 +1084,8 @@ is never done. Heights is optional (`steps.OPTIONAL`: Next never gray, never
 opened on), done when every device on the deck has its surface touched
 (`slices.surface`, the Surface card: the tool over it - the picture's middle
 through the map over the microscope, else the slot's center - 10 mm over the Z
-stored, then Coarse, Finer, Finest as Dish bottom's, It touches up by the stage's
+stored, then Coarse, Finer, Finest as Dish bottom's, each begun on its step
+(1, 0.5, 0.1 mm) and changed on the card's own carousel, It touches up by that
 step, Save surface the Z then, the tool raised; over 3 mm from the one stored
 asked first; a surface typed on Deck's Heights card is as typed again, its
 `*_surface_at` None). A new step is added to `steps` with its needs. The robot's address is typed on Connect and saved into the main

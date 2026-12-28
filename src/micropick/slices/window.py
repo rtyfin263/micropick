@@ -53,7 +53,8 @@ from ..gui.widgets.camera_view import CameraView
 from ..gui.widgets.controls import Switch
 from ..gui.widgets.feed_row import FeedRow
 from ..gui.widgets.footer import Footer
-from ..gui.widgets.jog_pad import JogPad, step_chip_text, step_ink
+from ..gui.widgets.jog_pad import (JogPad, StepCarousel, step_chip_text,
+                                   step_ink)
 from ..gui.widgets.jog_panel import TYPING_HELP
 from ..gui.widgets.mini_deck import DeckTile
 from ..gui.widgets.slot_chooser import SlotChooser
@@ -936,6 +937,11 @@ class SliceWindow(QMainWindow):
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             button.clicked.connect(lambda _on, s=sign: self._surface_step(s))
             steps_row.addWidget(button)
+        # Each stage's step to start with, changed here as Dish bottom's.
+        self.surface_steps = StepCarousel(step=surface.STAGES[0][1],
+                                          parent=box)
+        self.surface_steps.step_changed.connect(lambda _mm: self._refresh())
+        steps_row.addWidget(self.surface_steps)
         steps_row.addStretch(1)
         self.touch_button = primary_button("It touches", box)
         self.touch_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -964,12 +970,17 @@ class SliceWindow(QMainWindow):
                   "moving over the surface", then=self._over_surface)
 
     def _over_surface(self, _result) -> None:
-        self._stage = 0
+        self._set_stage(0)
+
+    def _set_stage(self, stage: int) -> None:
+        """A stage begun on its own step, which the carousel changes."""
+        self._stage = stage
+        self.surface_steps.set_step(surface.STAGES[stage][1])
 
     def _surface_step(self, sign: int) -> None:
         if self._stage is None:
             return
-        mm = surface.STAGES[self._stage][1]
+        mm = self.surface_steps.step
         self._run(lambda: self.rig.step_z(sign, mm), "lowering to the surface")
 
     def _touches(self) -> None:
@@ -978,7 +989,7 @@ class SliceWindow(QMainWindow):
         if self._stage is None:
             return
         if self._stage < len(surface.STAGES) - 1:
-            mm = surface.STAGES[self._stage][1]
+            mm = self.surface_steps.step
             self._run(lambda: self.rig.step_z(1, mm), "lowering to the surface",
                       then=self._next_stage)
             return
@@ -986,7 +997,7 @@ class SliceWindow(QMainWindow):
 
     def _next_stage(self, _result) -> None:
         if self._stage is not None:
-            self._stage = min(self._stage + 1, len(surface.STAGES) - 1)
+            self._set_stage(min(self._stage + 1, len(surface.STAGES) - 1))
 
     def _save_surface(self) -> None:
         device = self._surface_device
@@ -1030,7 +1041,8 @@ class SliceWindow(QMainWindow):
             line += f" · calibrated at Z {taken:.2f}"
         if self._stage is None:
             return line, "Move the tool over it first."
-        title, mm = surface.STAGES[self._stage]
+        title = surface.STAGES[self._stage][0]
+        mm = self.surface_steps.step
         last = self._stage == len(surface.STAGES) - 1
         return line, (f"{self._stage + 1}. {title}: {mm:g} mm steps. Lower "
                       f"until the tool touches." +
@@ -1051,7 +1063,8 @@ class SliceWindow(QMainWindow):
         here = self._surface_device in placed
         self.surface_move.setEnabled(free and tip_on and here)
         lowering = free and tip_on and here and self._stage is not None
-        for button in (self.surface_up, self.surface_down, self.touch_button):
+        for button in (self.surface_up, self.surface_down, self.touch_button,
+                       self.surface_steps):
             button.setEnabled(lowering)
         last = self._stage == len(surface.STAGES) - 1
         self.touch_button.setText("Save surface" if last else "It touches")
