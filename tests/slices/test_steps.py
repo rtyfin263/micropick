@@ -108,8 +108,8 @@ def test_every_placed_surface_measured():
     assert not surface.all_measured(state_)
     state_.lower_camera_surface_at = datetime.now(timezone.utc)
     assert surface.all_measured(state_)
-    assert surface.big_change(state_, "microscope", 64.2 + 3.5)
-    assert not surface.big_change(state_, "microscope", 64.2 + 2.5)
+    assert surface.big_change(state_, "microscope", 91.0 + 3.5)
+    assert not surface.big_change(state_, "microscope", 91.0 + 2.5)
 
 
 def test_over_the_microscope_is_the_pictures_middle():
@@ -138,7 +138,7 @@ def test_a_surface_touched_is_saved_and_a_typed_one_forgets_it(
         rig.to_surface("microscope")
     rig.place_device("microscope", 8)
     reached = rig.to_surface("microscope")
-    assert reached.pose[2] == pytest.approx(64.2 + 10.0, abs=0.01)
+    assert reached.pose[2] == pytest.approx(91.0 + 10.0, abs=0.01)
     for _ in range(9):
         rig.step_z(-1, 1.0)
     rig.step_z(1, 1.0)

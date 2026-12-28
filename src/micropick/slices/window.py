@@ -883,9 +883,12 @@ class SliceWindow(QMainWindow):
             device: number_field(
                 box, getattr(state, f"{device}_surface_mm"), HEIGHT_SPAN)
             for device in slice_deck.DEVICES}
+        # The lower camera's first, the microscope's under it, as on the
+        # bench's list.
         rows = [("Platform, mm", self.platform_height)] + [
-            (f"{slice_deck.NAMES[device]} surface, mm", field)
-            for device, field in self.surface_fields.items()]
+            (f"{slice_deck.NAMES[device]} surface, mm",
+             self.surface_fields[device])
+            for device in (slice_deck.LOWER_CAMERA, slice_deck.MICROSCOPE)]
         for row, (text, field) in enumerate(rows):
             grid.addWidget(QLabel(text, box), row, 0)
             grid.addWidget(field, row, 2)
@@ -4238,7 +4241,7 @@ class SliceWindow(QMainWindow):
         return tiles
 
     def _tip_words(self) -> str:
-        """The tip on, as the robot holds it: "Manual tip on · 51.83 mm"."""
+        """The tip on, as the robot holds it: "Manual tip on · 47.60 mm"."""
         tip = self.rig.tip
         entry = self.rig.labware.get(tip.slot or "")
         name = ("Manual tip" if entry and manual_tip.is_manual(entry.load_name)

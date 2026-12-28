@@ -327,7 +327,7 @@ def test_a_surface_is_touched_stage_by_stage(app, connected, monkeypatch):
     assert window.footer.next.isEnabled()              # optional
     assert window.surface_buttons["microscope"].isChecked()
     assert not window.surface_buttons["lower_camera"].isEnabled()
-    assert window.surface_line.text() == "Slot 8 · Z 64.20 · typed"
+    assert window.surface_line.text() == "Slot 8 · Z 91.00 · typed"
     assert not window.touch_button.isEnabled()
     window.surface_move.click()
     _until_free(app, window)
@@ -984,7 +984,7 @@ def test_the_surface_line_names_the_calibration_taken(connected):
     window.state.map_z_mm = 99.5
     window._surface_device = "microscope"
     line, _stage = window._surface_words()
-    assert line == "Slot 8 · Z 64.20 · typed · calibrated at Z 99.50"
+    assert line == "Slot 8 · Z 91.00 · typed · calibrated at Z 99.50"
 
 
 def test_picking_asks_once_with_the_heights_not_measured(connected,

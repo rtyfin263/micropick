@@ -37,9 +37,9 @@ __all__ = ["DEFAULT_LENGTH_MM", "DEFAULT_OVERLAP_MM", "LENGTH_RANGE_MM",
 PREFIX = "micropick_manual_tip_"
 NAMESPACE = "custom_beta"
 WELL = "A1"
-# The 300 µl tip's: the rack's tipLength 59.3 mm less the 7.47 mm overlap of
-# its definition. A first guess, the robot's own length said after.
-DEFAULT_LENGTH_MM = 51.83
+# The bench's tool as measured there (2026-12-28). A first guess, the
+# robot's own length said after.
+DEFAULT_LENGTH_MM = 47.6
 DEFAULT_OVERLAP_MM = 7.47
 LENGTH_RANGE_MM = (10.0, 120.0)
 
