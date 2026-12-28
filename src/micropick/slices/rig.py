@@ -35,7 +35,7 @@ from ..hardware.protocols import (
 from ..hardware.robot_lease import RobotLease
 from ..workflows import manual as moves
 from ..workflows.jog import JogController, Reached
-from ..workflows.motion import Z_NOZZLE_TOP_MM, Motion
+from ..workflows.motion import Motion
 from . import (
     approach,
     calibration,
@@ -79,6 +79,10 @@ ENDED_STATUSES = ("idle", "stopped", "failed", "succeeded")
 ROBOT_TIMEOUT_S = 120.0
 # How long a stopped robot session is waited for.
 STOP_WAIT_S = 30.0
+# A tip command is sent at least this far under the top (`_off_the_top`).
+TIP_COMMAND_UNDER_TOP_MM = 30.0
+# How long the robot is given to take a stop (`stop_now`).
+STOP_NOW_TIMEOUT_S = 5.0
 BLOW_OUT_RATE = 50.0
 RETURN_ABOVE_MM = 10.0
 DEFAULT_TIP_UL = 300.0
@@ -278,6 +282,37 @@ class Rig:
                 except (LabwareError, SliceRefused) as exc:
                     log.error("slot %s: %s", slot, exc)
         return Reached(xyz(api), "Robot homed.")
+
+    def stop_now(self) -> bool:
+        """The robot told to stop at once: its session stopped, which the
+        robot does in the middle of a move, whatever command it is on. The
+        session ends with it (the tip and labware it holds; a look then
+        finds it not usable, and Home starts a new one). Sent past the hold
+        and with its own short wait, from any thread: a job waiting on the
+        robot does not hold it. The operator asked for a stop that stops
+        before a crash (2026-12-28). In the mock, a new run: the robot
+        restarted. Returns whether the robot took it."""
+        api, run_id = self.api, self.run_id
+        if api is None or run_id is None:
+            return False
+        if self.mock:
+            api.create_run()
+            log.warning("stop: the mock robot's session ended")
+            return True
+        import requests
+        try:
+            response = requests.post(
+                f"{api.BASE_URL}/runs/{run_id}/actions", headers=api.HEADERS,
+                json={"data": {"actionType": "stop"}},
+                timeout=STOP_NOW_TIMEOUT_S)
+        except requests.RequestException as exc:
+            log.error("stop: the robot did not take it: %s", exc)
+            return False
+        if not 200 <= response.status_code < 300:
+            log.error("stop: the robot refused it: %s", response.text)
+            return False
+        log.warning("stop: robot session %s stopped at once", run_id)
+        return True
 
     def _end_active_run(self, api) -> None:
         """The robot's current session stopped, when it is one the robot
@@ -614,11 +649,12 @@ class Rig:
 
     def register_manual_tip(self, length_mm: float) -> Reached:
         """Tell the robot that a tip of `length_mm` below the nozzle was put
-        on by hand: the head straight up by the pick-up's press
-        (`manual_tip.press_mm`), then a pickUpTip of the manual tip's rack
-        there, so the press comes down to where the tool stood and no lower
-        (`manual_tip`). Refused over a tip the robot holds, or a tip state
-        not known. **Moves the head up and down by the press.**"""
+        on by hand: a pickUpTip of the manual tip's rack where the head
+        stands (`manual_tip`), its press going down `manual_tip.press_mm`
+        and back. Near the top the head first comes down (`_off_the_top`).
+        Refused over a tip the robot holds, a tip state not known, or a
+        press that would take the tool's end under what is below it.
+        **Moves the head down by the press and back.**"""
         low, high = manual_tip.LENGTH_RANGE_MM
         length_mm = float(length_mm)
         if not low <= length_mm <= high:
@@ -631,14 +667,19 @@ class Rig:
         rack_length = manual_tip.rack_tip_length(length_mm,
                                                  state.manual_tip_overlap_mm)
         slot = state.manual_tip_slot
-        start = self.pose()
         press = self._press_mm()
-        # No higher than the bare nozzle may go: near the top, nothing is
-        # under the press.
-        up = min(float(start[2]) + press, Z_NOZZLE_TOP_MM - 1.0)
-        pressed_from = self.motion.to_height(up)
-        log.info("manual tip: Z %.2f, up %.2f mm to Z %.2f to press",
-                 start[2], press, pressed_from[2])
+        pressed_from = self._off_the_top()
+        x, y, z = (float(v) for v in pressed_from)
+        lowest = z - length_mm - press           # the tool's end, pressed
+        floor, what = self.jog_limits().floor(x, y)
+        floor = max(floor, 0.0)
+        if lowest < floor:
+            raise SliceRefused(
+                f"The press goes {press:.0f} mm down: raise the tool "
+                f"{floor - lowest:.0f} mm first"
+                + (f", over the {what}." if what else "."))
+        log.info("manual tip: pressed at nozzle Z %.2f, %.2f mm down, the "
+                 "tool's end to Z %.2f at the lowest", z, press, lowest)
         entry = self._put(manual_tip.definition(rack_length), slot)
         offset = manual_tip.pick_up_offset(pressed_from, slot,
                                            entry.offset or (0.0, 0.0, 0.0))
@@ -670,6 +711,21 @@ class Rig:
         self._save()
         return self._reached(said)
 
+    def _off_the_top(self) -> tuple[float, float, float]:
+        """The head straight down to `TIP_COMMAND_UNDER_TOP_MM` under the
+        top of its envelope when it stands above that, else left where it
+        is; the pose then. A pickUpTip or dropTipInPlace sent at the top
+        (where a home leaves the head) was never finished by the robot,
+        which then answered nothing until switched off (2026-12-28)."""
+        pose = self.pose()
+        top = float(self.motion.envelope.z[1])
+        under = top - TIP_COMMAND_UNDER_TOP_MM
+        if float(pose[2]) <= under:
+            return tuple(float(v) for v in pose)
+        log.info("tip command: Z %.2f is near the top, down to Z %.2f first",
+                 pose[2], under)
+        return tuple(float(v) for v in self.motion.to_height(under))
+
     def _press_mm(self) -> float:
         """How far the pick-up presses, from the attached pipette's settings
         on the robot (`manual_tip.press_mm`). Moves nothing."""
@@ -696,6 +752,7 @@ class Rig:
         return press
 
     def drop_in_place(self) -> Reached:
+        self._off_the_top()
         try:
             require_ok(self.api.drop_tip_in_place(verbose=False), "drop tip")
         finally:

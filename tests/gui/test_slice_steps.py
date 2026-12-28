@@ -1085,3 +1085,23 @@ def test_a_robot_that_does_not_finish_frees_the_window(connected,
     assert not window.rig.lease.busy
     assert "failed: dropping the tip" in caplog.text
     assert "start: dropping the tip" in caplog.text
+
+
+def test_stop_stops_the_robot_at_once(connected, monkeypatch):
+    """STOP (and Esc) tells the robot to stop its session at once, without
+    waiting for the job in hand, and says Home goes on."""
+    from micropick.slices.window import STOPPED
+    window, app = connected, QApplication.instance()
+    said = []
+    monkeypatch.setattr(window, "refuse", said.append)
+    assert window._run(lambda: time.sleep(0.5), "moving the tool")
+    assert window.stop_button.isEnabled()
+    window._stop()
+    window._stop()                                 # once is enough
+    _until(app, lambda: window._worker is None
+           and window._stopping is None)
+    assert said[0] == "Stopping…"
+    assert said[-1] == STOPPED
+    assert said.count(STOPPED) == 1
+    assert ("create_run",) in window.rig.api.calls  # the mock's stop
+    assert not window.rig.lease.busy

@@ -1053,7 +1053,13 @@ any page at any time, left by any tab or its Back (to the page it was opened
 from), needing only the robot connected; opened from Picking, the picture is
 checked when Picking is shown next. Dish (Move dish) is on no bar
 (`steps.ASIDE`), opened from Picking paused and going back to it, nothing but
-its own way leaving it. STOP (and Esc) is over the picture on every page. Picking, paused, offers Well-plate calibration, Dish
+its own way leaving it. STOP (and Esc) is over the picture on every page. Unlike the main program's, it stops
+the robot at once, in the middle of a move (`Rig.stop_now`: its session stopped,
+sent past the hold on a thread of its own, so a job waiting on the robot does not
+hold it), the job told to end; the robot session ends with it, Home and Manual tip
+on go on (`window.STOPPED`). The operator asked for it, to stop before a crash
+(2026-12-28); a stopped job's own way back (the tool raised, put back) is not
+made. Picking, paused, offers Well-plate calibration, Dish
 calibration and Manual, any or none, then Continue, which only then asks the
 cuboid to pick next (the rules' choice first) and the well it goes into
 (`_ContinueDialog`, `Rig.start_from`). Back from Manual the microscope's picture
@@ -1130,10 +1136,12 @@ click moves nothing and Calibrate is gray; no switch while a run holds the robot
 
 There is no tip pick-up: the tip (the tool) is put on by hand. Manual tip on asks
 ("Is the manual tip on?") and then tells the robot (`Rig.register_manual_tip`,
-`slices.manual_tip`): the head straight up by the pick-up's press
-(`manual_tip.press_mm`: the pipette's settings on the robot, else 20 mm), never to
-the travel height, then a pickUpTip there from its own well, moved to straight, of
-a one-tip rack made here, so the press ends where the tool stood; its tipLength in
+`slices.manual_tip`): a pickUpTip where the head stands, from its own well
+moved to straight, of a one-tip rack made here, its press going down
+(`manual_tip.press_mm`: the pipette's settings on the robot, else 20 mm) and back,
+refused when the tool's end would go under what is below it; near the top the
+head first comes down `rig.TIP_COMMAND_UNDER_TOP_MM` (a tip command sent at the top
+was never finished, the robot then answering nothing), Drop in place too; its tipLength in
 its load name (the length typed, "Tip length, mm", 47.6 at the start, plus the
 robot's overlap last seen, which is read back and kept: the robot's own length is
 what holds). Without it the robot refuses to aspirate and its Z is the bare

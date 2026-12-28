@@ -111,15 +111,44 @@ def test_settings_not_read_take_the_deep_press(fields):
     assert manual_tip.press_mm(fields) == manual_tip.PRESS_FALLBACK_MM
 
 
-def test_the_head_goes_up_by_the_press_and_no_higher(rig):
-    """B (2026-12-28): up by the press, not to the travel height, and the
-    pick-up from its own well, straight."""
-    rig.api.move_to_coordinates((150.0, 150.0, 120.0), force_direct=True)
+def test_the_press_is_made_where_the_head_stands(rig):
+    """A (2026-12-28): no move up first; the pick-up from its own well,
+    reached straight, at the nozzle where it is."""
+    rig.api.move_to_coordinates((60.0, 45.0, 120.0), force_direct=True)
     rig.register_manual_tip(60.0)
-    rose = [call for call in rig.api.calls if call[0] == "move_to_well"]
-    assert rose and rig.api.well_offset is not None
+    assert any(call[0] == "move_to_well" for call in rig.api.calls)
     nozzle = (np.asarray(manual_tip.well_top(rig.state.manual_tip_slot))
               + np.asarray(rig.api.well_offset))
-    assert nozzle[2] == pytest.approx(120.0 + manual_tip.PRESS_FALLBACK_MM,
-                                      abs=0.01)
-    assert nozzle[:2] == pytest.approx((150.0, 150.0), abs=0.01)
+    assert nozzle == pytest.approx((60.0, 45.0, 120.0), abs=0.01)
+
+
+def test_near_the_top_the_head_comes_down_first(rig, monkeypatch):
+    """A tip command at the top was never finished by the robot. (The
+    mock refuses the real top, so "near" is made wider here.)"""
+    from micropick.slices import rig as rig_module
+    top = rig.motion.envelope.z[1]
+    monkeypatch.setattr(rig_module, "TIP_COMMAND_UNDER_TOP_MM", top - 110.0)
+    rig.api.move_to_coordinates((60.0, 45.0, 130.0), force_direct=True)
+    rig.register_manual_tip(60.0)
+    nozzle = (np.asarray(manual_tip.well_top(rig.state.manual_tip_slot))
+              + np.asarray(rig.api.well_offset))
+    assert nozzle[2] == pytest.approx(110.0, abs=0.01)
+
+
+def test_a_press_into_what_is_under_the_tool_is_refused(rig):
+    # The tool's end 10 mm over the deck: a 20 mm press would hit it.
+    rig.api.move_to_coordinates((60.0, 45.0, 70.0), force_direct=True)
+    with pytest.raises(SliceRefused, match="raise the tool 10 mm first"):
+        rig.register_manual_tip(60.0)
+    assert rig.tip.attached is False
+
+
+def test_a_drop_in_place_near_the_top_comes_down_first(rig, monkeypatch):
+    from micropick.slices import rig as rig_module
+    rig.register_manual_tip(60.0)
+    top = rig.motion.envelope.z[1]                 # the tool's end's
+    monkeypatch.setattr(rig_module, "TIP_COMMAND_UNDER_TOP_MM", top - 40.0)
+    rig.api.move_to_coordinates((60.0, 45.0, 60.0), force_direct=True)
+    rig.drop_in_place()
+    assert rig.pose()[2] == pytest.approx(40.0, abs=0.01)
+    assert rig.tip.attached is False

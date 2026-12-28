@@ -93,7 +93,10 @@ log = logging.getLogger(__name__)
 
 SIDE_WIDTH = 440
 LOOK_MS = 3000
-SECOND_STOP_S = 10.0
+# What a stop says: the robot session is gone with it (`Rig.stop_now`).
+STOPPED = ("Stopped. The robot session ended: Home to go on, then Manual tip "
+           "on.")
+STOP_NOT_TAKEN = "The robot did not take the stop. Switch it off."
 FREQUENT = ("opentrons_96_tiprack_300ul", "corning_96_wellplate_360ul_flat",
             "corning_24_wellplate_3.4ml_flat",
             "corning_384_wellplate_112ul_flat", "vwr_96_tiprack_200ul_xl")
@@ -455,7 +458,9 @@ class SliceWindow(QMainWindow):
         self._lighting = None
         self._then = None
         self._deck_shown = None
-        self._stopped_at: float | None = None
+        # A stop sent to the robot, and whether the job in hand was stopped.
+        self._stopping: Worker | None = None
+        self._stopped = False
         self._robot_word = "Connecting to the robot…"
         self._pose: tuple | None = None
         self._target: tuple | None = None
@@ -493,7 +498,7 @@ class SliceWindow(QMainWindow):
         self.light_button.clicked.connect(self._toggle_lights)
         self.view.add_top_widget(self.light_button)
         self.stop_button = danger_button("STOP")
-        self.stop_button.setToolTip("Stops what the robot does (Esc).")
+        self.stop_button.setToolTip("Stops the robot at once (Esc).")
         self.stop_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.stop_button.clicked.connect(self._stop)
         self.view.add_top_widget(self.stop_button)
@@ -1776,7 +1781,7 @@ class SliceWindow(QMainWindow):
         worker.message.connect(lambda text: log.info("%s: %s", what, text))
         self._worker = worker
         self._then = then
-        self._stopped_at = None
+        self._stopped = False
         log.info("start: %s", what)
         worker.start()
         self._refresh()
@@ -1785,12 +1790,18 @@ class SliceWindow(QMainWindow):
     def _job_ended(self) -> None:
         self._worker = None
         self._then = None
-        self._stopped_at = None
         api = self.rig.api
         if api is not None:
             api.hold.clear()
 
     def _job_done(self, result) -> None:
+        if self._stopped:
+            # Ended as the robot stopped: what follows from it does not.
+            self._stopped = False
+            self._job_ended()
+            self.refuse(STOPPED)
+            self._refresh()
+            return
         then = self._then
         self._job_ended()
         if isinstance(result, Reached):
@@ -1803,7 +1814,10 @@ class SliceWindow(QMainWindow):
 
     def _job_failed(self, reason: str) -> None:
         error = getattr(self._worker, "error", None)
-        if isinstance(error, requests.ReadTimeout):
+        if self._stopped:
+            reason = STOPPED
+            self._stopped = False
+        elif isinstance(error, requests.ReadTimeout):
             reason = ROBOT_SLOW
         log.warning("failed: %s: %s", getattr(self._worker, "what", ""),
                     reason)
@@ -1843,18 +1857,35 @@ class SliceWindow(QMainWindow):
         log.warning("the pose could not be read: %s", reason)
 
     def _stop(self) -> None:
+        """STOP and Esc: the robot stopped at once, in the middle of what
+        it does (`Rig.stop_now`), the job told to end and no command sent
+        after it (the hold). The robot session ends with it: Home goes on.
+        The stop is sent on a thread of its own, so a job waiting on the
+        robot does not hold it."""
         worker = self._worker
-        if worker is None:
+        if worker is None or self._stopping is not None:
             return
-        now = time.monotonic()
-        if (self._stopped_at is not None
-                and now - self._stopped_at <= SECOND_STOP_S):
-            self.rig.api.hold.set()
-            self.refuse("Robot held until the job ends.")
-            return
-        self._stopped_at = now
+        self._stopped = True
+        api = self.rig.api
+        if api is not None:
+            api.hold.set()
         worker.request_cancel()
-        self.tell("Stopping…")
+        log.warning("stop pressed during: %s", worker.what)
+        stopper = Worker(self.rig.stop_now, background=True,
+                         what="stopping the robot")
+        stopper.finished.connect(self._stop_sent)
+        stopper.failed.connect(lambda _reason: self._stop_sent(False))
+        self._stopping = stopper
+        stopper.start()
+        self.refuse("Stopping…")
+
+    def _stop_sent(self, taken: bool) -> None:
+        self._stopping = None
+        if not taken:
+            self.refuse(STOP_NOT_TAKEN)
+        elif self._worker is None:
+            self.refuse(STOPPED)
+        self._look()
 
     # -- the robot -----------------------------------------------------------
 
