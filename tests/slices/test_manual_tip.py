@@ -32,8 +32,12 @@ def test_the_rack_is_as_dense_as_an_sbs_96_one():
     assert wells["H12"]["y"] == pytest.approx(11.24)
     assert rack.data["ordering"][0][0] == "A1"
     assert rack.data["ordering"][0][7] == "H1"
-    # Not version 1, A1 alone, which a robot session may still hold.
-    assert rack.version == rack.data["version"] == 2
+    # Version 1, the only one the robot wrapper loads; named apart from
+    # the one-well rack a robot session may still hold.
+    assert rack.version == rack.data["version"] == 1
+    assert rack.load_name == "micropick_manual_tip96_5507"
+    assert manual_tip.is_manual("micropick_manual_tip_5507")
+    assert manual_tip.definition_of("micropick_manual_tip_5507") is None
 
 
 def test_another_load_name_is_no_manual_rack():

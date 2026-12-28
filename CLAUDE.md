@@ -1139,7 +1139,8 @@ There is no tip pick-up: the tip (the tool) is put on by hand. Manual tip on ask
 `slices.manual_tip`): a pickUpTip where the head stands, from its own well
 moved to straight, of a rack made here, A1 picked up: all 96 wells of the 300 µl
 rack's (with A1 alone the robot's software failed recording the used tip and
-never finished the pickUpTip; version 2), its press going down
+never finished the pickUpTip; named `micropick_manual_tip96_`, version 1, the
+only one the robot wrapper loads), its press going down
 (`manual_tip.press_mm`: the pipette's settings on the robot, else 20 mm) and back,
 refused when the tool's end would go under what is below it; near the top the
 head first comes down `rig.TIP_COMMAND_UNDER_TOP_MM` (a tip command sent at the top
@@ -1149,7 +1150,9 @@ robot's overlap last seen, which is read back and kept: the robot's own length i
 what holds). Without it the robot refuses to aspirate and its Z is the bare
 nozzle's. Manual tip on is clickable only while the robot knows no tip is on,
 Drop in place and Drop in trash only while it knows one is. The rack is never in
-the deck a new robot session loads. A request to the robot is given up on after
+the deck a new robot session loads, and a labware of it the robot refuses is
+logged with the robot's reason (`Rig._last_command_error`) and named after
+"Robot homed.", the rest loaded. A request to the robot is given up on after
 `rig.ROBOT_TIMEOUT_S` (its own wait has no end: a Drop in place it never finished
 held every button gray), said as `window.ROBOT_SLOW`; a new robot session first
 stops a current one the robot will not start another over (`Rig._end_active_run`,

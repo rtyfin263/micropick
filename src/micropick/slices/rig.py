@@ -275,12 +275,20 @@ class Rig:
         self.forget()
         self._start(self._current_run())
         wanted = dict(self.state.deck)
+        missing = []
         for slot, load_name in wanted.items():
             if slot not in self.labware:
                 try:
                     self.load(load_name, int(slot))
                 except (LabwareError, SliceRefused) as exc:
+                    # One labware the robot refuses leaves the session
+                    # homed and the rest loaded: said, not a failed Home.
                     log.error("slot %s: %s", slot, exc)
+                    missing.append(slot)
+        if missing:
+            slots = ", ".join(sorted(missing, key=int))
+            return Reached(xyz(api), f"Robot homed. Not loaded: slot {slots} "
+                                     f"(see the log).")
         return Reached(xyz(api), "Robot homed.")
 
     def stop_now(self) -> bool:
@@ -313,6 +321,27 @@ class Rig:
             return False
         log.warning("stop: robot session %s stopped at once", run_id)
         return True
+
+    def _last_command_error(self) -> str:
+        """The error of the robot session's last command, in its words, or
+        "" (none, the mock, or no answer). Moves nothing."""
+        api, run_id = self.api, self.run_id
+        if self.mock or api is None or run_id is None:
+            return ""
+        import requests
+        try:
+            commands = requests.get(
+                f"{api.BASE_URL}/runs/{run_id}/commands",
+                params={"pageLength": 1}, headers=api.HEADERS,
+                timeout=STOP_NOW_TIMEOUT_S).json().get("data") or []
+        except Exception as exc:                     # noqa: BLE001
+            log.warning("the robot's last command: %s", exc)
+            return ""
+        error = (commands[-1] if commands else {}).get("error") or {}
+        if not isinstance(error, dict):
+            return str(error)
+        return " ".join(str(part) for part in (
+            error.get("errorType"), error.get("detail")) if part)
 
     def _end_active_run(self, api) -> None:
         """The robot's current session stopped, when it is one the robot
@@ -549,9 +578,19 @@ class Rig:
         if definition.source == "local" and not self.mock:
             labware.upload_definition(self.api, definition)
         self._register_platforms()
-        labware.load_labware(self.api, load_name, slot,
-                             namespace=definition.namespace,
-                             version=definition.version, verbose=False)
+        try:
+            labware.load_labware(self.api, load_name, slot,
+                                 namespace=definition.namespace,
+                                 version=definition.version, verbose=False)
+        except AssertionError as exc:
+            # The wrapper asserts and drops the robot's answer: the
+            # robot's reason is its last command's error.
+            said = self._last_command_error()
+            log.error("loading %s into slot %d failed: %s; the robot said: %s",
+                      load_name, slot, exc, said or "nothing")
+            raise SliceRefused(
+                f"The robot did not load {load_name} in slot {slot}"
+                + (f": {said}" if said else ".")) from exc
         self.labware = labware.loaded_labware(self.api)
         entry = self.labware.get(str(slot))
         if entry is None:

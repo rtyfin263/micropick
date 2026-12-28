@@ -48,7 +48,11 @@ __all__ = [
     "rack_tip_length",
 ]
 
-PREFIX = "micropick_manual_tip_"
+# "96": the rack of all 96 wells. The one-well rack before it was named
+# without, so a robot session that still holds it is never given this one
+# under its name.
+PREFIX = "micropick_manual_tip96_"
+OLD_PREFIX = "micropick_manual_tip_"
 NAMESPACE = "custom_beta"
 WELL = "A1"
 # The bench's tool as measured there (2026-12-28). A first guess, the
@@ -82,9 +86,10 @@ _WELLS = {
         "y": round(_A1["y"] - PITCH_MM * r, 2),
         "z": _A1["z"]}
     for column in range(1, COLUMNS + 1) for r, row in enumerate(ROWS)}
-# 2: all 96 wells. A robot session holding version 1 (A1 alone) is never
-# given it again under the same load name.
-RACK_VERSION = 2
+# Version 1 only: the robot wrapper loads every labware at version 1
+# (`OpentronsAPI.load_labware`), so a rack of another version is never
+# found ("Error loading labware...").
+RACK_VERSION = 1
 _RACK = {
     "schemaVersion": 2,
     "version": RACK_VERSION,
@@ -149,12 +154,13 @@ def definition(tip_length_mm: float) -> LabwareDefinition:
 
 
 def is_manual(load_name: str) -> bool:
-    return str(load_name).startswith(PREFIX)
+    return str(load_name).startswith((PREFIX, OLD_PREFIX))
 
 
 def definition_of(load_name: str) -> LabwareDefinition | None:
-    """The rack a load name of `definition` names, or None for another."""
-    if not is_manual(load_name):
+    """The rack a load name of `definition` names, or None for another
+    (the one-well rack's included)."""
+    if not str(load_name).startswith(PREFIX):
         return None
     try:
         hundredths = int(load_name[len(PREFIX):])

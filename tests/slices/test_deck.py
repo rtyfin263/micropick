@@ -35,6 +35,26 @@ def test_a_new_session_loads_the_deck_with_no_problem(rig):
     assert deck.contents(rig.state, 2) == ""
 
 
+def test_a_labware_the_robot_refuses_leaves_home_done(rig, monkeypatch):
+    # The wrapper asserts on a refused load; Home still homes, loads the
+    # rest and names the slot, the robot's reason in the log (2026-12-28).
+    from micropick.hardware import labware
+
+    real = labware.load_labware
+
+    def refuse_slot_5(api, load_name, slot, **kwargs):
+        if slot == 5:
+            raise AssertionError("Error loading labware...")
+        return real(api, load_name, slot, **kwargs)
+
+    monkeypatch.setattr(labware, "load_labware", refuse_slot_5)
+    rig.api.create_run()                 # the mock robot restarted: empty
+    reached = rig.new_session()
+    assert "Not loaded: slot 5" in reached.said
+    assert "5" not in rig.labware
+    assert rig.state.deck["5"] == PLATE
+
+
 def test_the_microscope_takes_the_plate_off_its_slot(rig):
     rig.set_slot(5, "microscope", False)
     assert rig.state.microscope_slot == 5
