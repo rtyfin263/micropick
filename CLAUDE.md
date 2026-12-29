@@ -1177,7 +1177,7 @@ stops a current one the robot will not start another over (`Rig._end_active_run`
 else `RunAlreadyActive`). A job's start, failure and every refusal go into the log.
 Enter in a field, or a press anywhere else in the window, takes the keyboard
 off it (`SliceWindow.eventFilter`), so the robot's keys work again.
-On the Tip page, while a job runs, the footer's left says RUNNING, the job
+On the Connect and Tip pages, while a job runs, the footer's left says RUNNING, the job
 and its seconds (`window._show_busy`, `BUSY_SHOWN`): some take a while.
 
 The grid a slice was chopped into (`slices.grid`, the Work page's Grid card,
@@ -1190,7 +1190,12 @@ median), the other at the corner angle, each line looked for near where the
 period puts it. Rows are the lines within 45 degrees of across, numbered from
 the picture's top left (R1C1). The corner the cuts give is said beside the grid,
 or in the refusal when the one set finds no second family, and used only by Use
-the corner found. Drawn over the live picture, as Detect cuboids is.
+the corner found. Drawn over the live picture, as Detect cuboids is. Show grid angle, a
+switch on the Grid card and its twin on the Dish page, looks for the cuts on the
+live microscope (`GRID_ANGLE_MS`, one look at a time) and draws them with the
+blade's two directions at the calibration (`blade_*_px`) through the picture's
+middle, "Rows +1.0° from the across blade · columns ..." (`blade_turns`): the
+dish turned by hand until they agree, before the first overview.
 
 The slice is seen whole from above (`slices.overview`, the Work page's Overview
 card): the upper camera at a saved pose over the microscope sees the dish, so the

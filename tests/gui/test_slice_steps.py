@@ -1346,3 +1346,63 @@ def test_the_plate_page_retracts_and_stays_shown_once_done(app, connected):
     window._go_on(states)
     app.processEvents()
     assert window.step == "plate"
+
+
+def test_the_connect_page_says_home_and_connect_is_running(app, connected,
+                                                           monkeypatch):
+    """Home and connect takes a while: the Connect page's footer says it
+    runs, and for how long."""
+    import threading
+
+    window = connected
+    window._show_step("connect")
+    _until_free(app, window)
+    go = threading.Event()
+    monkeypatch.setattr(window.rig, "new_session", lambda: go.wait(10))
+    from PySide6.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, "question",
+                        lambda *a, **k: QMessageBox.StandardButton.Yes)
+    window.home_button.click()
+    window._refresh()
+    assert window.footer.tag.text() == "RUNNING"
+    assert window.footer.sentence.text().startswith("Homing… ")
+    go.set()
+    _until_free(app, window)
+    window._refresh()
+    assert not window.footer.tag.isVisibleTo(window)
+
+
+def test_show_grid_angle_puts_the_cuts_against_the_blade(app, connected,
+                                                         monkeypatch):
+    """The cuts found on the live microscope, against the blade's two
+    directions at the calibration: to turn the dish by hand until they
+    agree, before the first overview."""
+    import sys
+    from pathlib import Path
+
+    from micropick.slices.window import blade_turns, grid_angle_words
+
+    sys.path.insert(0, str(Path(__file__).parents[1] / "slices"))
+    from test_grid import chopped
+
+    window = connected
+    assert window._microscope_shown()
+    assert grid_angle_words(None, None, None) == (
+        "The blade's angle is not measured: Calibrate first.")
+    # The blades along x and y of the picture; the cuts 1 degree turned.
+    window.state.blade_across_px = (-1.0, 0.0)
+    window.state.blade_up_px = (0.0, -1.0)
+    frame, _ = chopped(rows_deg=1.0, corner_deg=90.0, seed=5)
+    _show_frame(monkeypatch, window, frame)
+    window.grid_angle_switch.setChecked(True)
+    assert window.dish_grid_angle_switch.isChecked()      # its twin
+    _until(app, lambda: (window._look_for_grid_angle()
+                         or window.grid_angle_line.text().startswith("Rows")),
+           timeout=30.0)
+    rows, cols = blade_turns(window._angle_grid, (-1.0, 0.0), (0.0, -1.0))
+    assert rows == pytest.approx(1.0, abs=0.3)
+    assert cols == pytest.approx(1.0, abs=0.3)
+    assert window.dish_grid_angle_line.text() == window.grid_angle_line.text()
+    window.dish_grid_angle_switch.setChecked(False)
+    assert not window.grid_angle_switch.isChecked()
+    assert window.grid_angle_line.text() == ""

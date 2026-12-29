@@ -108,7 +108,7 @@ DEFAULT_FOLDER = "slices"
 # lowering only comes close, the next touch, the last is saved.
 TOUCH_WORDS = ("It is close", "It touches", "Save surface")
 # The pages whose footer says a job is running (`_show_busy`).
-BUSY_SHOWN = ("tip",)
+BUSY_SHOWN = ("connect", "tip")
 OWN_KEYS = (("B", "Blow out", "_blow_out"),
             ("R", "Return over the aspirate point", "_return"),
             ("G", "Tip go to well", "_go_to_well"),
@@ -133,6 +133,11 @@ HOLDER_SPAN = (-20.0, 20.0)
 # cross at the middle and the blade found, in colors of their own (BGR), and
 # how near the middle the corner counts as on it.
 ALIGN_MS = 250
+# Show grid angle looks for the cuts on the live microscope this often, one
+# look at a time (a second or so each at 1600 x 1200).
+GRID_ANGLE_MS = 1000
+# The blade's two directions drawn through the picture's middle.
+BLADE_LINE_COLOR = (255, 0, 255)
 # A Dispense this near where Tip go to well left the tool fills that well.
 AT_WELL_MM = 0.5
 # Left on, it turns itself off after this: it looks at every frame.
@@ -350,6 +355,46 @@ def alignment_marks(size, found: Corner | None) -> list:
         marks.append(overlays.Circle(center=(round(u), round(v)),
                                      radius=12, color=BLADE_COLOR,
                                      thickness=2))
+    return marks
+
+
+def blade_turns(found: Grid, across_px, up_px) -> tuple[float, float]:
+    """Degrees the rows' lines are turned from the across blade and the
+    columns' from the up blade, as the picture shows them: -90 to 90,
+    clockwise on screen positive."""
+    def turn(line_deg: float, blade) -> float:
+        blade_deg = math.degrees(math.atan2(blade[1], blade[0]))
+        return (line_deg - blade_deg + 90.0) % 180.0 - 90.0
+    return (turn(found.rows.angle_deg, across_px),
+            turn(found.cols.angle_deg, up_px))
+
+
+def grid_angle_words(found, across_px, up_px) -> str:
+    """Show grid angle's line: the cuts against the blade."""
+    if across_px is None or up_px is None:
+        return "The blade's angle is not measured: Calibrate first."
+    if not isinstance(found, Grid):
+        return "No grid found."
+    rows, cols = blade_turns(found, across_px, up_px)
+    return (f"Rows {rows:+.1f}° from the across blade · columns "
+            f"{cols:+.1f}° from the up blade")
+
+
+def blade_marks(size, across_px, up_px) -> list:
+    """The blade's two directions as long lines through the picture's
+    middle, for the cuts to be turned onto them by hand."""
+    if across_px is None or up_px is None:
+        return []
+    width, height = size
+    middle = np.array((width / 2, height / 2))
+    reach = math.hypot(width, height)
+    marks = []
+    for blade in (across_px, up_px):
+        way = np.asarray(blade, dtype=float)
+        way = way / max(np.linalg.norm(way), 1e-9) * reach
+        ends = np.rint(np.array((middle - way, middle + way))).astype(np.int32)
+        marks.append(overlays.Polyline(points=ends, closed=False,
+                                       color=BLADE_LINE_COLOR, thickness=2))
     return marks
 
 
@@ -701,6 +746,13 @@ class SliceWindow(QMainWindow):
         self._move_timer.timeout.connect(self._look_while_moving)
         self._finding: Future | None = None
         self._finder = ThreadPoolExecutor(1, thread_name_prefix="blade")
+        # Show grid angle: the cuts looked for on the live microscope.
+        self._angle_finder = ThreadPoolExecutor(1, thread_name_prefix="grid")
+        self._angle_looking: Future | None = None
+        self._angle_grid = None
+        self._angle_timer = QTimer(self)
+        self._angle_timer.setInterval(GRID_ANGLE_MS)
+        self._angle_timer.timeout.connect(self._look_for_grid_angle)
         self._crosshair_before = True
         self._align_timer = QTimer(self)
         self._align_timer.setInterval(ALIGN_MS)
@@ -1385,6 +1437,16 @@ class SliceWindow(QMainWindow):
         box = card(self)
         column = box.layout()
         column.addWidget(heading("Grid", 3, box))
+        self.grid_angle_switch = Switch("Show grid angle", parent=box)
+        self.grid_angle_switch.setToolTip(
+            "The cuts found on the live microscope against the blade's "
+            "angle at the calibration.")
+        self.grid_angle_switch.toggled.connect(self._grid_angle_toggled)
+        column.addWidget(whole(self.grid_angle_switch))
+        self.grid_angle_line = muted_label("", box)
+        self.grid_angle_line.setWordWrap(True)
+        reserve(self.grid_angle_line)
+        column.addWidget(self.grid_angle_line)
         fields = QHBoxLayout()
         self.cuboid_size = QComboBox(box)
         self.cuboid_size.setEditable(True)
@@ -1659,6 +1721,18 @@ class SliceWindow(QMainWindow):
             self._dish_overview_toggled)
         whole(self.dish_overview_switch)
         inner.addWidget(self.dish_overview_switch)
+        # Show grid angle as on the Grid card, the same switch's twin.
+        self.dish_grid_angle_switch = Switch("Show grid angle", parent=box)
+        self.dish_grid_angle_switch.setToolTip(
+            "The cuts found on the live microscope against the blade's "
+            "angle at the calibration.")
+        self.dish_grid_angle_switch.toggled.connect(
+            self.grid_angle_switch.setChecked)
+        inner.addWidget(whole(self.dish_grid_angle_switch))
+        self.dish_grid_angle_line = muted_label("", box)
+        self.dish_grid_angle_line.setWordWrap(True)
+        reserve(self.dish_grid_angle_line)
+        inner.addWidget(self.dish_grid_angle_line)
         row = QHBoxLayout()
         self.dish_opacity, self.dish_opacity_label = self._opacity_row(box,
                                                                        row)
@@ -4495,9 +4569,17 @@ class SliceWindow(QMainWindow):
             self.view.set_overlay_items(self._overview_marks())
             return
         if self._moving == "move" and self._microscope_shown():
-            # Only the grid before: the cuts kept along it by hand.
-            self.view.set_overlay_items(
-                grid_marks(self._before[0], color=BEFORE_COLOR))
+            # The grid before: the cuts kept along it by hand; and Show grid
+            # angle's, the blade's lines with it.
+            marks = grid_marks(self._before[0], color=BEFORE_COLOR)
+            if self._showing_grid_angle():
+                marks.extend(blade_marks(self._size(),
+                                         self.state.blade_across_px,
+                                         self.state.blade_up_px))
+                marks.extend(grid_marks(self._angle_grid
+                                        if isinstance(self._angle_grid, Grid)
+                                        else None))
+            self.view.set_overlay_items(marks)
             return
         marks = []
         if pixel_map is not None and self._pose is not None:
@@ -4510,6 +4592,12 @@ class SliceWindow(QMainWindow):
                                          color=(0, 0, 255), fill=True))
         if self._aligning():
             marks.extend(alignment_marks(self._size(), self._found))
+        if self._showing_grid_angle():
+            marks.extend(blade_marks(self._size(), self.state.blade_across_px,
+                                     self.state.blade_up_px))
+            marks.extend(grid_marks(self._angle_grid
+                                    if isinstance(self._angle_grid, Grid)
+                                    else None, color=BEFORE_COLOR))
         if self._microscope_shown():
             held = self.state.slice_overview
             if held is not None and held.lattice is not None:
@@ -4521,6 +4609,73 @@ class SliceWindow(QMainWindow):
         elif self.role == "lower" and self.camera is not None:
             marks.extend(self._wash_marks())
         self.view.set_overlay_items(marks)
+
+    # -- the grid's angle against the blade ----------------------------------
+
+    def _showing_grid_angle(self) -> bool:
+        return self.grid_angle_switch.isChecked() and self._microscope_shown()
+
+    def _say_grid_angle(self, words: str) -> None:
+        """Show grid angle's line, on the Grid card and the Dish page."""
+        self.grid_angle_line.setText(words)
+        self.dish_grid_angle_line.setText(words)
+
+    def _grid_angle_toggled(self, on: bool) -> None:
+        """On, the cuts are looked for on the live microscope and drawn,
+        with the blade's two directions; off, nothing of it is left. The
+        Dish page's twin follows."""
+        twin = self.dish_grid_angle_switch
+        if twin.isChecked() != on:
+            twin.blockSignals(True)
+            twin.setChecked(on)
+            twin.blockSignals(False)
+        if on:
+            self._angle_timer.start()
+            self._look_for_grid_angle()
+        else:
+            self._angle_timer.stop()
+            self._angle_grid = None
+            self._say_grid_angle("")
+        self._show_marks(self._microscope_map() if self._microscope_shown()
+                         else None)
+
+    def _look_for_grid_angle(self) -> None:
+        """The cuts in the latest frame, off the GUI thread: one look at a
+        time, the next on the frame shown then."""
+        if self._angle_looking is not None:
+            if not self._angle_looking.done():
+                return
+            try:
+                self._angle_grid = self._angle_looking.result()
+            except Exception as exc:                  # noqa: BLE001
+                log.warning("looking for the grid's angle: %s", exc)
+                self._angle_grid = None
+            self._angle_looking = None
+            if self._showing_grid_angle():
+                self._say_grid_angle(grid_angle_words(
+                    self._angle_grid, self.state.blade_across_px,
+                    self.state.blade_up_px))
+                self._show_marks(self._microscope_map())
+        if not self._showing_grid_angle():
+            if self.grid_angle_switch.isChecked():
+                self._say_grid_angle("Switch to the microscope.")
+            return
+        ok, frame = self.camera.read()
+        if not ok or frame is None:
+            return
+        frame = frame.copy()
+        pixel_map = self._microscope_map()
+        mm_per_px = (pixel_map.mm_per_px if pixel_map is not None
+                     else BENCH_MM_PER_PX)
+        pitch, corner = self.state.cuboid_mm, self.state.grid_corner_deg
+
+        def look():
+            try:
+                return find_grid(frame, pitch, corner, mm_per_px)
+            except GridNotFound:
+                return None
+
+        self._angle_looking = self._angle_finder.submit(look)
 
     # -- aligning the blade by hand ------------------------------------------
 
@@ -4747,6 +4902,7 @@ class SliceWindow(QMainWindow):
         self._align_limit.stop()
         self._move_timer.stop()
         self._finder.shutdown(wait=False, cancel_futures=True)
+        self._angle_finder.shutdown(wait=False, cancel_futures=True)
         for worker in (self._looking, self._reading, self._opening,
                        self._lighting, self._gridding, self._overviewing,
                        self._matching, self._move_look, self._move_work,
