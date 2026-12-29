@@ -943,9 +943,12 @@ itself off and says so in a box, not modal; it is turned on again by hand. A pai
 place; a point not found stops it and the tool goes back; nothing is stored unless
 `judge` and `verify` pass, a map of another device or resolution is not used. Each
 limit is a constant, kept because the notebook's bad fits sent a click to X -706.
-A click is the one move not at the travel height (`Motion.slide_to`): straight
-across at the tool's height, refused unless the tool is in the picture
-(`click_refusal`), so it never crosses the deck.
+The mouse on its picture only zooms, with the wheel (the operator, 2026-12-29:
+`MOUSE_HELP`): a click, a right click, a double click and a middle drag do
+nothing (`CameraView.double_click_fits`, `pan_enabled` off). A click's move, kept
+unbound (`_picture_clicked`), is the one move not at the travel height
+(`Motion.slide_to`): straight across at the tool's height, refused unless the
+tool is in the picture (`click_refusal`), so it never crosses the deck.
 
 Every move down of `Rig` slows near its end (`slices.approach`: the robot's
 speed to 5 mm over, 5 mm/s to 1 mm over, then 1 mm/s), through `Rig._tip_to`,
@@ -977,9 +980,9 @@ bottom (the lower camera's surface): all in the tip out, a wait, in, a wait, out
 the tool raised slowly; then the lower camera is shown and the cuboid model
 counts there (boxes of a cuboid's size only; the stand-in in --mock or with no
 `.pt` in `ml_models/`, said). One is a toast; none or more is said in a box, the
-tool over the middle. On the lower camera a double click does not fit the
-picture: while picking it picks up again there (`Rig.repick`: the needle over the
-middle of the box clicked in, else the spot, `repick_above_mm` over the bottom).
+tool over the middle. Picking up again on the lower camera (`Rig.repick`, the
+double click's `_double_clicked`, kept unbound: the needle over the middle of the
+box clicked in, else the spot, `repick_above_mm` over the bottom) is Auto's.
 Into the well (`Rig.deposit`) goes to the plate's next well as it lies, under its
 rim, lets all out, fills the well and writes a row of `outputs/slices/
 deposits.csv` (`slices.records`: the slice and its neighbors, the cell, the slot,
@@ -1209,7 +1212,13 @@ the view from below is a mirror, and its frames are shown mirrored once more;
 cameras see one slice drawn in deck millimeters (`mock.MockSlice`): the upper
 camera's X runs against the deck's and the microscope map's with it, so the
 mock's pictures are mirrors and it matches with `mirrored`
-(`mock.OVERVIEW_MIRRORED`), never stored. That set-up (Overview
+(`mock.OVERVIEW_MIRRORED`), never stored. Match the microscope opens a dialog
+(`slices.match_dialog`, not modal; the operator, 2026-12-29: by hand roughly, then
+the search): the overview, a box dragged on it about where the microscope looks
+(the match before at the start), Match in the box (`register_in`: about the
+box, its size the scale's guess within `BOX_SCALE_RANGE`), Search everywhere
+(`register`), Use my box (`box_registration`, score 0), Draw again; what is found
+drawn yellow, kept only by Accept, Cancel keeping the match before. That set-up (Overview
 card: Save position, Take first overview, before water, Match the microscope) is
 kept apart from moving the dish. Go there before a position is saved goes to the
 calibration's X Y (`Rig.dish_center`) at the travel height, for the camera to be

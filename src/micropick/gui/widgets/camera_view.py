@@ -281,6 +281,9 @@ class CameraView(QWidget):
         # A double click fits the picture. Off on a page where it is a
         # command of its own (Manual control's move); the wheel still does.
         self.double_click_fits = True
+        # A middle drag pans a zoomed picture. Off where only the wheel is
+        # to work (slice picking).
+        self.pan_enabled = True
         self._stats_enabled = False               # see enable_stats_button
         self._corner: list[QWidget] = []          # see add_corner_widget
         self._top: list[QWidget] = []             # see add_top_widget
@@ -666,6 +669,7 @@ class CameraView(QWidget):
             event.accept()
             return
         if (event.button() == Qt.MouseButton.MiddleButton
+                and self.pan_enabled
                 and self._image is not None and self._zoom != ZOOM_MIN):
             self._pan_from = event.position()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)

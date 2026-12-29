@@ -178,6 +178,49 @@ def test_a_soft_overview_and_a_scale_guessed_off_still_match(dry):
     assert np.abs(middle - upper_pixel(MICRO_MIDDLE)).max() < 4.0   # px
 
 
+def _box_about_the_field(grow=1.0, shift=(0.0, 0.0)):
+    """A box drawn by hand: about the field, a little off and of another
+    size."""
+    w, h = MICRO
+    r = overview._rotation(MICRO_TURN)
+    corners = np.array(((0, 0), (w - 1, 0), (w - 1, h - 1), (0, h - 1)),
+                       float)
+    field = upper_pixel((corners - np.array(MICRO) / 2) * MICRO_MM @ r.T
+                        + MICRO_MIDDLE)
+    middle = field.mean(axis=0) + np.asarray(shift)
+    half = (field.max(axis=0) - field.min(axis=0)) / 2 * grow
+    return (*(middle - half), *(middle + half))
+
+
+def test_a_box_drawn_by_hand_is_refined_by_the_search_in_it(dry):
+    """手動粗放，自動細修 (the operator, 2026-12-29): a box 20% too big and
+    off by a sixth of the field, the search in it finds the field."""
+    upper, micro = _pictures(dry)
+    box = _box_about_the_field(grow=1.2, shift=(12.0, -8.0))
+    found = overview.register_in(micro, upper, box, quarter_turns=(0,))
+    assert found.scale == pytest.approx(MICRO_MM / UPPER_MM, rel=0.02)
+    middle = found.to_upper([(MICRO[0] / 2, MICRO[1] / 2)])[0]
+    assert np.abs(middle - upper_pixel(MICRO_MIDDLE)).max() < 2.0   # px
+
+
+def test_a_box_too_small_is_refused(dry):
+    upper, micro = _pictures(dry)
+    with pytest.raises(NotFound):
+        overview.register_in(micro, upper, (10, 10, 15, 15))
+
+
+def test_the_box_itself_is_a_match_of_its_middle_and_size():
+    box = (100.0, 50.0, 260.0, 170.0)
+    found = overview.box_registration(box, (1600, 1200))
+    assert found.score == 0.0
+    assert found.scale == pytest.approx(0.1)
+    corners = found.field()
+    assert corners.min(axis=0) == pytest.approx((100.0, 50.0), abs=0.2)
+    assert corners.max(axis=0) == pytest.approx((260.0, 170.0), abs=0.2)
+    mirrored = overview.box_registration(box, (1600, 1200), mirrored=True)
+    assert mirrored.field().mean(axis=0) == pytest.approx((180.0, 110.0))
+
+
 def test_a_mirrored_microscope_is_found_when_said(dry):
     upper, micro = _pictures(dry)
     flipped = np.ascontiguousarray(micro[:, ::-1])

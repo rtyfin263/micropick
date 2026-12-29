@@ -70,12 +70,14 @@ from ..workflows.jog import Reached
 from . import (address, calibration, cameras, check, drag, manual_tip, plate,
                recheck, steps, surface, tool, wash)
 from .corner import Corner, find_corner
+from .match_dialog import MatchDialog
 from .grid import BENCH_MM_PER_PX, PITCHES_MM, Grid, GridNotFound, find_grid
 from .overview import (OVERLAP_SEARCH_MM, TURNED_DEG, UNSURE_CELLS,
                        UPPER_AT_SLICE_MM_PER_PX, Dish, Lattice, Moved,
                        NotFound,
                        Registration, find_dish, grid_turn, match_overlap,
-                       micro_shift, pick_area, register, upper_shift)
+                       micro_shift, pick_area, register, register_in,
+                       upper_shift)
 from .rig import OVERVIEW_AT_MM
 from .store import OverviewMatch, SliceOverview, default_slice_name
 from .limits import NeedsHand
@@ -121,8 +123,10 @@ ROBOT_SLOW = ("The robot did not finish in time. If it stays stuck, Home "
 HEIGHTS_WORDS = "Heights not measured. A jog stops 2 mm under the typed surfaces."
 HEIGHTS_ASK = ("The microscope's and the lower camera's surfaces are as typed, "
                "not measured. Cut anyway?")
-MOUSE_HELP = ("Click   tool goes there", "Right-click   go to sample",
-              "Wheel   zoom", "Middle drag   pan", "Double-click   fit")
+# Only the wheel works on the picture (the operator, 2026-12-29): a click,
+# a right click, a double click and a middle drag do nothing. Their code
+# stays (`_picture_clicked`, `_double_clicked`), not bound.
+MOUSE_HELP = ("Wheel   zoom",)
 # Under a device's name in a slot's list: what its slot is for.
 DEVICE_USES = {"microscope": "The slice, under the microscope",
                "lower_camera": "The washing plate, over the lower camera"}
@@ -415,7 +419,7 @@ def alignment_words(size, found: Corner | None) -> str:
         parts.append(f"{abs(dy):.0f} px {'down' if dy > 0 else 'up'}")
     return f"Corner {', '.join(parts)} of the middle · {tilt}"
 # The upper and lower cameras' pictures: no map, so a click moves nothing.
-LOOK_HELP = MOUSE_HELP[1:]
+LOOK_HELP = MOUSE_HELP
 # A pick's steps in order, each's button's words, and the one after it:
 # what Confirm does one at a time and Auto one after another.
 PICK_STEPS = ("cut", "drag", "pick", "wash", "repick", "deposit")
@@ -426,8 +430,7 @@ STEP_AFTER = dict(zip(PICK_STEPS, PICK_STEPS[1:] + PICK_STEPS[:1]))
 MODES = ("Manual", "Confirm", "Auto")
 # On the lower camera a double click picks up from the washing plate: it
 # does not fit the picture there.
-LOWER_HELP = ("Double-click   pick up there", "Wheel   zoom",
-              "Middle drag   pan")
+LOWER_HELP = MOUSE_HELP
 # A frame's file name starts with its camera's word; the microscope's
 # keeps "frame", as before there were three.
 FRAME_WORDS = {"microscope": "frame", "upper": "upper", "lower": "lower"}
@@ -584,9 +587,8 @@ class SliceWindow(QMainWindow):
         self.view = CameraView()
         self.view.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.view.set_mouse_help(MOUSE_HELP)
-        self.view.clicked.connect(self._picture_clicked)
-        self.view.right_clicked.connect(lambda _u, _v: self._to_sample())
-        self.view.double_clicked.connect(self._double_clicked)
+        self.view.double_click_fits = False
+        self.view.pan_enabled = False
 
         self.gauge = TipGauge(capacity_ul=300.0)
         self.view.add_top_left_widget(self.gauge)
@@ -690,6 +692,7 @@ class SliceWindow(QMainWindow):
         self._turn = 0.0
         self._overviewing: Worker | None = None
         self._matching: Worker | None = None
+        self._match_dialog: MatchDialog | None = None
         # Moving the dish: the phase ("move", "upper", "micro" or None),
         # the grid and microscope frame before, the cuts' turn last seen
         # while moving, the rim after, and the look or step in hand.
@@ -2771,7 +2774,6 @@ class SliceWindow(QMainWindow):
         self.view.set_mouse_help(MOUSE_HELP if role == "microscope"
                                  else LOWER_HELP if role == "lower"
                                  else LOOK_HELP)
-        self.view.double_click_fits = role != "lower"
 
     # -- keys ----------------------------------------------------------------
 
@@ -3122,6 +3124,9 @@ class SliceWindow(QMainWindow):
     def _match_microscope(self) -> None:
         if self._matching is not None:
             return
+        if self._match_dialog is not None:
+            self._match_dialog.raise_()
+            return
         if not self._microscope_shown() or self.camera is None:
             self.refuse("Show the microscope first.")
             return
@@ -3142,22 +3147,59 @@ class SliceWindow(QMainWindow):
         mirrored = self.state.overview_mirrored or (self.rig.mock
                                                     and MOCK_MIRRORED)
 
+        earlier = self.state.overview_match
+        if self._match_dialog is not None:
+            self._match_dialog.close()
+        dialog = MatchDialog(
+            frame, upper, mirrored=mirrored, parent=self,
+            earlier=registration_of(earlier) if earlier is not None
+            and tuple(earlier.upper_size) == (upper.shape[1], upper.shape[0])
+            and tuple(earlier.micro_size) == (frame.shape[1], frame.shape[0])
+            else None)
+        dialog.search_requested.connect(
+            lambda box: self._run_match(frame, upper, box, guess, mirrored))
+        dialog.accepted_match.connect(self._matched)
+        dialog.finished.connect(self._match_dialog_closed)
+        self._match_dialog = dialog
+        dialog.open()
+
+    def _match_dialog_closed(self, _result=None) -> None:
+        self._match_dialog = None
+        self._refresh()
+
+    def _run_match(self, frame, upper, box, guess, mirrored) -> None:
+        """The search the Match dialog asks for, off the GUI thread: in and
+        round the box drawn, or the whole overview without one."""
+        if self._matching is not None:
+            return
+
         def match():
             try:
-                return register(frame, upper, guess, mirrored=mirrored)
+                if box is None:
+                    return register(frame, upper, guess, mirrored=mirrored)
+                return register_in(frame, upper, box, mirrored=mirrored)
             except NotFound as refused:
                 return refused
 
         worker = Worker(match, background=True,
                         what="matching the microscope")
-        worker.finished.connect(self._matched)
+        worker.finished.connect(self._match_found)
         worker.failed.connect(self._match_failed)
         self._matching = worker
-        self.match_line.setText("Matching the microscope… about 15 s.")
+        self.match_line.setText("Matching the microscope…")
         self._refresh()
         worker.start()
 
+    def _match_found(self, found) -> None:
+        self._matching = None
+        if self._match_dialog is not None:
+            self._match_dialog.show_found(found)
+        elif isinstance(found, NotFound):
+            self.refuse(str(found))
+        self._refresh()
+
     def _matched(self, found) -> None:
+        """A match accepted in the Match dialog, kept."""
         self._matching = None
         if isinstance(found, NotFound):
             self.refuse(str(found))
@@ -3180,7 +3222,10 @@ class SliceWindow(QMainWindow):
 
     def _match_failed(self, reason: str) -> None:
         self._matching = None
-        self.refuse(reason)
+        if self._match_dialog is not None:
+            self._match_dialog.show_found(reason)
+        else:
+            self.refuse(reason)
         self._refresh()
 
     def _new_slice(self) -> None:
@@ -4901,6 +4946,8 @@ class SliceWindow(QMainWindow):
         self._align_timer.stop()
         self._align_limit.stop()
         self._move_timer.stop()
+        if self._match_dialog is not None:
+            self._match_dialog.close()
         self._finder.shutdown(wait=False, cancel_futures=True)
         self._angle_finder.shutdown(wait=False, cancel_futures=True)
         for worker in (self._looking, self._reading, self._opening,

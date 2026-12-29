@@ -51,11 +51,13 @@ __all__ = [
     "NotFound",
     "Overlap",
     "Registration",
+    "box_registration",
     "find_dish",
     "grid_turn",
     "match_overlap",
     "pick_area",
     "register",
+    "register_in",
 ]
 
 # The upper camera's scale at the deck, 2592 x 1944 (DESIGN.md: 26 to 29
@@ -73,6 +75,10 @@ UPPER_AT_SLICE_MM_PER_PX = 0.016
 MATCH_BLUR_PX = 5.0
 DISH_DIAMETER_MM = 35.0
 
+# A box drawn by hand about the microscope's field: its size gives the scale
+# this far either way, its place where to look (`register_in`).
+BOX_SCALE_RANGE = 0.35
+MIN_BOX_PX = 16
 SCALE_RANGE = 0.15           # the scale looked for this far about the guess:
                              # the slice's height is not known to it
 TURN_RANGE_DEG = 10.0        # the turn this far about each quarter turn
@@ -223,7 +229,8 @@ def _match(upper_edges, micro, scale, turn_deg, window=None):
 
 def register(micro_frame: np.ndarray, upper_frame: np.ndarray,
              scale_guess: float, *, mirrored: bool = False,
-             quarter_turns=(0, 90, 180, 270)) -> Registration:
+             quarter_turns=(0, 90, 180, 270),
+             scale_range: float = SCALE_RANGE) -> Registration:
     """Where the microscope's picture lies in the upper one, both of the
     same dry slice: scale_guess is the microscope's mm per pixel over the
     upper's. Raises NotFound."""
@@ -241,7 +248,7 @@ def register(micro_frame: np.ndarray, upper_frame: np.ndarray,
                              interpolation=cv2.INTER_AREA)
     small_edges = _edges(small_upper)
     best = (-1.0, None)
-    scales = scale_guess * np.arange(1 - SCALE_RANGE, 1 + SCALE_RANGE + 1e-9,
+    scales = scale_guess * np.arange(1 - scale_range, 1 + scale_range + 1e-9,
                                      _COARSE_SCALE)
     for quarter in quarter_turns:
         for turn in np.arange(quarter - TURN_RANGE_DEG,
@@ -290,6 +297,62 @@ def register(micro_frame: np.ndarray, upper_frame: np.ndarray,
     return Registration(matrix=tuple(map(tuple, matrix.tolist())),
                         scale=float(s), turn_deg=float(t), mirrored=mirrored,
                         score=score, micro_size=(w, h))
+
+
+def _ordered(box) -> tuple[float, float, float, float]:
+    x0, y0, x1, y1 = (float(v) for v in box)
+    return min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)
+
+
+def register_in(micro_frame: np.ndarray, upper_frame: np.ndarray, box, *,
+                mirrored: bool = False,
+                quarter_turns=(0, 90, 180, 270)) -> Registration:
+    """`register` within a box drawn by hand about where the microscope
+    looks (x0, y0, x1, y1, upper pixels): the box gives where and about how
+    big, the search the rest, in a part of the upper picture twice the box's
+    size about it. Raises NotFound."""
+    x0, y0, x1, y1 = _ordered(box)
+    bw, bh = x1 - x0, y1 - y0
+    if bw < MIN_BOX_PX or bh < MIN_BOX_PX:
+        raise NotFound("Draw a bigger box.")
+    uh, uw = upper_frame.shape[:2]
+    cx0, cy0 = max(0, int(x0 - bw / 2)), max(0, int(y0 - bh / 2))
+    cx1, cy1 = min(uw, int(x1 + bw / 2)), min(uh, int(y1 + bh / 2))
+    part = np.ascontiguousarray(upper_frame[cy0:cy1, cx0:cx1])
+    h, w = micro_frame.shape[:2]
+    guess = math.sqrt(bw * bh / (w * h))
+    try:
+        found = register(micro_frame, part, guess, mirrored=mirrored,
+                         quarter_turns=quarter_turns,
+                         scale_range=BOX_SCALE_RANGE)
+    except NotFound as exc:
+        raise NotFound("The microscope's picture was not found in the "
+                       "box.") from exc
+    a = np.asarray(found.matrix, float)
+    a[0, 2] += cx0
+    a[1, 2] += cy0
+    return Registration(matrix=tuple(map(tuple, a.tolist())),
+                        scale=found.scale, turn_deg=found.turn_deg,
+                        mirrored=found.mirrored, score=found.score,
+                        micro_size=found.micro_size)
+
+
+def box_registration(box, micro_size, *, mirrored: bool = False,
+                     turn_deg: float = 0.0) -> Registration:
+    """The box drawn by hand as the match itself: its middle the
+    microscope's picture's middle, its size the scale, turned `turn_deg`;
+    its score 0, nothing having been measured."""
+    x0, y0, x1, y1 = _ordered(box)
+    w, h = micro_size
+    scale = math.sqrt((x1 - x0) * (y1 - y0) / (w * h))
+    a = scale * _rotation(turn_deg)
+    middle = np.array(((w - 1) / 2, (h - 1) / 2))
+    shift = np.array(((x0 + x1) / 2, (y0 + y1) / 2)) - a @ middle
+    matrix = np.hstack((a, shift[:, None]))
+    return Registration(matrix=tuple(map(tuple, matrix.tolist())),
+                        scale=float(scale), turn_deg=float(turn_deg),
+                        mirrored=mirrored, score=0.0,
+                        micro_size=(int(w), int(h)))
 
 
 # -- the dish -------------------------------------------------------------------

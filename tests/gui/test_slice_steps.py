@@ -106,6 +106,18 @@ def test_connected_without_the_microscope_it_opens_on_the_deck(connected):
     assert window.footer.sentence.text() == "Put the microscope on the deck."
 
 
+def _match_everywhere(app, window, timeout):
+    """Match the microscope: its dialog, Search everywhere, Accept."""
+    window.match_button.click()
+    dialog = window._match_dialog
+    assert dialog is not None
+    dialog.everywhere_button.click()
+    _until(app, lambda: window._matching is None, timeout=timeout)
+    assert dialog.found is not None, dialog.status_line.text()
+    dialog.accept_button.click()
+    _until(app, lambda: window._match_dialog is None)
+
+
 def _until_free(app, window, timeout=10.0):
     _until(app, lambda: window._worker is None
            and not window.rig.lease.busy, timeout)
@@ -573,12 +585,33 @@ def test_the_overview_names_the_cuboids_over_the_whole_slice(
     assert not window.take_overview.isEnabled()    # the first only
 
     show("microscope", dry)
-    window.match_button.click()
-    _until(app, lambda: window._matching is None, timeout=60.0)
+    _match_everywhere(app, window, timeout=60.0)
     assert window.state.overview_match is not None
     assert "matched" in window.match_line.text()
     assert window.overview_switch.isChecked()      # shown once matched
     window.overview_switch.setChecked(False)
+
+    # Again: the match before is the box at the start, searched in; Draw
+    # again clears it; Use my box takes the box; Cancel keeps the match.
+    kept = window.state.overview_match
+    window.match_button.click()
+    dialog = window._match_dialog
+    box = dialog.picture.box
+    assert box is not None and dialog.picture.earlier is not None
+    dialog.box_button.click()
+    _until(app, lambda: window._matching is None, timeout=60.0)
+    assert dialog.found is not None, dialog.status_line.text()
+    assert dialog.accept_button.isEnabled()
+    dialog.again_button.click()
+    assert dialog.picture.box is None and dialog.found is None
+    assert not dialog.accept_button.isEnabled()
+    assert not dialog.box_button.isEnabled()
+    dialog.picture.set_box(box)
+    dialog.use_box_button.click()
+    assert dialog.found is not None and dialog.found.score == 0.0
+    dialog.cancel_button.click()
+    _until(app, lambda: window._match_dialog is None)
+    assert window.state.overview_match == kept
 
     window._show_step("slice")
     # Slice's page opens on the upper camera; the grid is the microscope's
@@ -755,8 +788,9 @@ def test_the_overview_names_the_cuboids_over_the_whole_slice(
     assert window.state.in_tip_ul == 0.0
     assert not window.wash_button.isEnabled()
     assert not window.view.double_click_fits
-    # A double click in the cuboid's box picks it up again from its middle.
-    window.view.double_clicked.emit(2010.0, 1530.0)
+    # Picked up again from the middle of the cuboid's box (its code kept, a
+    # double click no longer bound: only the wheel works on the picture).
+    window._double_clicked(2010.0, 1530.0)
     _until(app, lambda: window._worker is None, timeout=20.0)
     assert window.state.in_tip_ul == pytest.approx(5.0)
     xy = window.rig.lower_xy(2020.0, 1520.0)
@@ -929,8 +963,7 @@ def test_the_mock_slice_is_overviewed_matched_and_numbered(app, connected):
     _until(app, lambda: window._overviewing is None, timeout=30.0)
     assert window.state.slice_overview is not None
     show("microscope")
-    window.match_button.click()
-    _until(app, lambda: window._matching is None, timeout=180.0)
+    _match_everywhere(app, window, timeout=180.0)
     match = window.state.overview_match
     assert match is not None and match.mirrored
     assert match.scale == pytest.approx(
