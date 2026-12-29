@@ -1195,7 +1195,16 @@ camera's X runs against the deck's and the microscope map's with it, so the
 mock's pictures are mirrors and it matches with `mirrored`
 (`mock.OVERVIEW_MIRRORED`), never stored. That set-up (Overview
 card: Save position, Take first overview, before water, Match the microscope) is
-kept apart from moving the dish. The first grid after the match sets the lattice
+kept apart from moving the dish. The first overview needs no rim (the bench's
+upper camera does not see all of it): without one the picture's middle stands for
+the dish's (`SliceOverview.rim_seen`), and no rim is drawn. Retake overview takes
+it again over the one there, the dish not moved, the names and match kept. Show
+overview lays it over the live upper picture (`window.Blended`, only the view's
+camera) at the percent of its slider, 50 at the start, for a dish moved to be put
+back by hand; over another camera it is held alone. The Dish page has its own Show
+overview while the dish is moved: the upper camera to the overview position, the
+overview over it at the same percent (one value for both sliders); off, or Finish
+moving, the microscope again. The first grid after the match sets the lattice
 (`Lattice`, fixed pitch, a mechanical chopper) on the first overview, from
 the first whole cell of the grid's top row (R1C1 is often cut off by the
 picture's edge when the cuts are turned). The middle
@@ -1208,6 +1217,8 @@ takes the upper camera to the overview position, finds the rim (the shift
 roughly, `rim_to_slice`), then on the microscope finds the picture before in the
 one now within `OVERLAP_SEARCH_MM` of that (`match_overlap`, what was left round
 the picked middle), the shift to the micrometer, rim only when that fails and said;
+with no rim then or in the first overview, within `OVERLAP_WIDE_MM` of no shift,
+and not found is a failure;
 the slice's shift since the first overview is summed in `SliceOverview.shift` and
 the new grid named on the lattice. No step is left while moving. The tool stays
 on throughout: Move dish first raises it straight up out of the dish

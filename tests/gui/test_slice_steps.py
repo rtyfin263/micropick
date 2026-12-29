@@ -891,7 +891,7 @@ def test_the_overview_names_the_cuboids_over_the_whole_slice(
 
     window.overview_switch.setChecked(True)
     kinds = {type(item).__name__ for item in window.view._overlay}
-    assert {"Circle", "Polyline"} <= kinds
+    assert "Polyline" in kinds          # the field and the cells, no rim
 
 
 def test_the_mock_slice_is_overviewed_matched_and_numbered(app, connected):
@@ -1150,3 +1150,81 @@ def test_a_steps_page_opens_on_its_camera(app, connected):
     assert shown("lower")
     window._choose_surface("microscope")
     assert shown("microscope")
+
+
+def test_the_overview_without_a_rim_is_retaken_and_laid_over_the_live(
+        app, connected, monkeypatch):
+    """No rim in the picture: the overview is taken all the same, the
+    picture's middle for the dish's; Retake replaces it, the names kept;
+    Show overview lays it over the live upper picture at the opacity
+    chosen (the bench, 2026-12-28)."""
+    from micropick.slices import mock
+    from micropick.slices import window as window_module
+
+    window = connected
+    rig = window.rig
+    rig.register_manual_tip(51.83)
+    rig.place_device("microscope", 8)
+    z = max(rig.overview_floor() + 1.0, 140.0)
+    rig.api.move_to_coordinates((*mock.DISH_CENTER, z), min_z_height=1,
+                                force_direct=True, verbose=False)
+    rig.save_overview_pose()
+    window._read_pose()
+    _until(app, lambda: window._reading is None)
+    window._show_step("slice", force=True)
+    _until(app, lambda: window._opening is None and window.role == "upper"
+           and window.camera is not None, timeout=20.0)
+
+    def no_rim(*_a, **_k):
+        raise window_module.NotFound("No dish found.")
+
+    monkeypatch.setattr(window_module, "find_dish", no_rim)
+    window._refresh()
+    window.take_overview.click()
+    _until(app, lambda: window._overviewing is None, timeout=30.0)
+    held = window.state.slice_overview
+    assert held is not None and not held.rim_seen
+    w, h = window.camera.resolution
+    assert held.dish_center == (w / 2.0, h / 2.0)
+    first = held.image
+    held.lattice = ((1.0, 2.0), (3.0, 0.0), (0.0, 3.0))   # numbered before
+
+    window._refresh()
+    assert window.retake_overview.isEnabled()
+    time.sleep(1.1)                         # a new file name, by the second
+    window.retake_overview.click()
+    _until(app, lambda: window._overviewing is None, timeout=30.0)
+    held = window.state.slice_overview
+    assert held.image != first and held.lattice is not None
+
+    window.overview_switch.setChecked(True)
+    blended = window.view._camera
+    assert isinstance(blended, window_module.Blended)
+    assert window.overview_opacity.isEnabled()
+    window.overview_opacity.setValue(30)
+    assert blended.opacity == pytest.approx(0.3)
+    ok, frame = blended.read()
+    assert ok and frame.shape == (h, w, 3)
+    window.overview_switch.setChecked(False)
+    assert window.view._camera is window.camera
+
+    # The Dish page's own: the upper camera at the overview position, the
+    # overview over it at the same opacity; off, the microscope again.
+    monkeypatch.setattr(window_module, "grid_marks", lambda *a, **k: [])
+    window._before = (None, None)        # the grid before, not looked at
+    window._moving = "move"
+    window._show_role("microscope")
+    _until(app, lambda: window._opening is None
+           and window.role == "microscope", timeout=20.0)
+    window._refresh()
+    assert window.dish_overview_switch.isEnabled()
+    window.dish_overview_switch.setChecked(True)
+    _until(app, lambda: isinstance(window.view._camera,
+                                   window_module.Blended), timeout=20.0)
+    assert window.view._camera.opacity == pytest.approx(0.3)
+    assert window.dish_opacity.value() == 30
+    window.dish_overview_switch.setChecked(False)
+    _until(app, lambda: window._opening is None
+           and window.role == "microscope", timeout=20.0)
+    assert not isinstance(window.view._camera, window_module.Blended)
+    window._moving = window._before = None

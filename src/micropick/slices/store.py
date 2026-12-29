@@ -83,6 +83,10 @@ class SliceOverview(BaseModel):
     lattice: tuple[tuple[float, float], tuple[float, float],
                    tuple[float, float]] | None = None
     rim_center: tuple[float, float] | None = None
+    # Whether the rim was found in the first overview: the bench's upper
+    # camera does not see all of it (2026-12-28), and then `dish_center` is
+    # the picture's middle, no rim to measure a move from.
+    rim_seen: bool = True
     shift: tuple[float, float] = (0.0, 0.0)
     moves: int = 0
     # The cuboids picked and skipped, by their slice names (`picking`).

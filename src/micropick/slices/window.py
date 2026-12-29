@@ -31,6 +31,7 @@ import requests
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QDoubleValidator, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup,
+                               QSlider,
                                QDialog, QDialogButtonBox, QFileDialog,
                                QGridLayout, QHBoxLayout, QInputDialog,
                                QComboBox, QLabel, QLineEdit, QListWidget,
@@ -212,8 +213,8 @@ def grid_words(found: Grid | GridNotFound | None) -> str:
     return words
 
 
-# The overview's marks (BGR): the dish's rim, and the microscope's field.
-RIM_COLOR = (0, 200, 0)
+# The overview's marks (BGR): the microscope's field (no rim: the bench's
+# upper camera does not see all of it).
 FIELD_COLOR = (0, 215, 255)
 
 
@@ -243,6 +244,35 @@ SURFACE_ORDER = (slice_deck.LOWER_CAMERA, slice_deck.MICROSCOPE)
 STEP_CAMERA = {"tip": "microscope", "slice": "upper"}
 SURFACE_CAMERA = {slice_deck.LOWER_CAMERA: "lower",
                   slice_deck.MICROSCOPE: "microscope"}
+
+
+# How far the microscope's picture before a move is looked for in the one
+# after when no rim gives the shift roughly: the dish moved by hand less.
+OVERLAP_WIDE_MM = 1.5
+# The overview over the live upper picture, at first (Show overview).
+OVERVIEW_OPACITY = 50
+
+
+class Blended:
+    """The view's camera while the first overview is shown over the live
+    upper picture: each frame read with the overview laid over it at
+    `opacity` (0 to 1), for the dish to be put back by hand where it was.
+    Only the view reads it: a measurement reads the camera itself."""
+
+    def __init__(self, camera, overview: np.ndarray, opacity: float):
+        self._camera = camera
+        self.overview = overview
+        self.opacity = float(opacity)
+
+    def read(self):
+        ok, frame = self._camera.read()
+        if not ok or frame is None or frame.shape != self.overview.shape:
+            return ok, frame
+        return ok, cv2.addWeighted(self.overview, self.opacity, frame,
+                                   1.0 - self.opacity, 0.0)
+
+    def __getattr__(self, name):
+        return getattr(self._camera, name)
 
 
 def next_name(name: str, today: datetime | None = None) -> str:
@@ -587,6 +617,9 @@ class SliceWindow(QMainWindow):
         # The overview (`overview`): its first picture, and the slice's
         # names of the grid's cells.
         self._reference: np.ndarray | None = None
+        # The Dish page's Show overview: the upper picture to be blended
+        # once its camera opens.
+        self._blend_wanted = False
         self._names: dict[str, str] = {}
         self._turn = 0.0
         self._overviewing: Worker | None = None
@@ -1563,6 +1596,18 @@ class SliceWindow(QMainWindow):
         reserve(self.move_line)
         inner.addWidget(self.move_line)
         row = QHBoxLayout()
+        self.dish_overview_switch = Switch("Show overview", parent=box)
+        self.dish_overview_switch.setToolTip(
+            "The upper camera at the overview position, the first overview "
+            "over its live picture.")
+        self.dish_overview_switch.toggled.connect(
+            self._dish_overview_toggled)
+        row.addWidget(self.dish_overview_switch)
+        self.dish_opacity, self.dish_opacity_label = self._opacity_row(box,
+                                                                       row)
+        row.addStretch(1)
+        inner.addLayout(row)
+        row = QHBoxLayout()
         self.finish_move = primary_button("Finish moving", box)
         self.finish_move.clicked.connect(self._finish_move)
         self.cancel_move = secondary_button("Cancel", box)
@@ -1575,6 +1620,24 @@ class SliceWindow(QMainWindow):
         column.addWidget(box)
         column.addStretch(1)
         return page
+
+    def _opacity_row(self, box: QWidget, row: QHBoxLayout):
+        """A slider of the overview's opacity over the live upper picture
+        and its percent, one value for the Slice and Dish pages."""
+        slider = QSlider(Qt.Orientation.Horizontal, box)
+        slider.setRange(0, 100)
+        slider.setValue(OVERVIEW_OPACITY)
+        slider.setFixedWidth(120)
+        slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        slider.setToolTip(
+            "The overview over the live upper picture, in percent.")
+        slider.valueChanged.connect(self._opacity_changed)
+        label = QLabel(f"{OVERVIEW_OPACITY}%", box)
+        row.addWidget(slider)
+        row.addWidget(label)
+        self._opacity_sliders = [*getattr(self, "_opacity_sliders", ()),
+                                 (slider, label)]
+        return slider, label
 
     def _overview_card(self) -> QWidget:
         """The slice seen whole from above (`overview`): the upper camera's
@@ -1640,12 +1703,19 @@ class SliceWindow(QMainWindow):
             "The upper camera's picture of the dish, before water: what the "
             "slice's names go by.")
         self.take_overview.clicked.connect(self._take_overview)
+        self.retake_overview = secondary_button("Retake overview", box)
+        self.retake_overview.setToolTip(
+            "The first overview taken again, the dish not moved: its names "
+            "and match kept.")
+        self.retake_overview.clicked.connect(
+            lambda: self._take_overview(retake=True))
         self.match_button = secondary_button("Match the microscope", box)
         self.match_button.setToolTip(
             "Where the microscope's picture lies in the first overview: "
             "once, on a dry slice.")
         self.match_button.clicked.connect(self._match_microscope)
-        for button in (self.take_overview, self.match_button):
+        for button in (self.take_overview, self.retake_overview,
+                       self.match_button):
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             row.addWidget(button)
         row.addStretch(1)
@@ -1654,6 +1724,8 @@ class SliceWindow(QMainWindow):
         self.overview_switch = Switch("Show overview", parent=box)
         self.overview_switch.toggled.connect(self._overview_toggled)
         row.addWidget(self.overview_switch)
+        self.overview_opacity, self.opacity_label = self._opacity_row(box,
+                                                                      row)
         row.addStretch(1)
         self.new_slice_button = secondary_button("New slice", box)
         self.new_slice_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -2506,6 +2578,8 @@ class SliceWindow(QMainWindow):
         role, name, camera = opened
         self.camera, self.device, self.role = camera, name, role
         self.view.set_camera(camera)
+        if self._blend_wanted and role == "upper":
+            self._apply_blend()
         # Another camera, or another rotation, chosen while this one opened.
         if (role != self.shown
                 or name != cameras.device_of(self.state, self.shown)):
@@ -2753,11 +2827,18 @@ class SliceWindow(QMainWindow):
             self._reference = image
         return self._reference
 
-    def _take_overview(self) -> None:
+    def _take_overview(self, retake: bool = False) -> None:
+        """The first overview of the slice; with `retake`, taken again over
+        the one there, the dish not moved since, its names kept. No rim is
+        needed: without one the picture's middle stands for the dish's."""
         if self._overviewing is not None:
             return
-        if self.state.slice_overview is not None:
+        held = self.state.slice_overview
+        if held is not None and not retake:
             self.refuse("This slice has its first overview.")
+            return
+        if held is None and retake:
+            self.refuse("Take the first overview first.")
             return
         if self.role != "upper" or self.camera is None:
             self.refuse("Show the upper camera first.")
@@ -2778,15 +2859,17 @@ class SliceWindow(QMainWindow):
 
         def look():
             try:
-                dish = find_dish(frame, radius)
-            except NotFound as refused:
-                return refused
+                dish, seen = find_dish(frame, radius), True
+            except NotFound:
+                h, w = frame.shape[:2]
+                dish, seen = Dish(center=(w / 2.0, h / 2.0),
+                                  radius=radius), False
             folder.mkdir(parents=True, exist_ok=True)
             ok, data = cv2.imencode(".png", frame)
             if not ok:
                 raise OSError("the overview could not be encoded")
             path.write_bytes(data.tobytes())
-            return dish, frame, str(path)
+            return dish, seen, frame, str(path), retake
 
         worker = Worker(look, background=True, what="taking the overview")
         worker.finished.connect(self._overview_taken)
@@ -2801,19 +2884,32 @@ class SliceWindow(QMainWindow):
             self.refuse(str(result))
             self._refresh()
             return
-        dish, frame, path = result
+        dish, seen, frame, path, retake = result
+        held = self.state.slice_overview
+        if retake and held is not None:
+            # The dish not moved: the names and the match go on as they were.
+            held.image = path
+            held.taken_at = datetime.now().astimezone()
+            self._reference = frame
+            self.rig._save()
+            self.tell("Overview taken again.")
+            if self.overview_switch.isChecked():
+                self._overview_toggled(True)
+            self._refresh()
+            return
         self._keep_slice_names()
         self.state.slice_overview = SliceOverview(
             image=path, taken_at=datetime.now().astimezone(),
             name=self.state.slice_name, before=self.state.slice_before,
             after=self.state.slice_after,
-            dish_center=dish.center, dish_radius=dish.radius)
+            dish_center=dish.center, dish_radius=dish.radius,
+            rim_seen=seen)
         self._reference = frame
         self._names = {}
         self.rig._save()
         self.tell("First overview of this slice taken.")
         if self.overview_switch.isChecked():
-            self.view.hold(self._overview_frame())
+            self._overview_toggled(True)
         self._refresh()
 
     def _overview_failed(self, reason: str) -> None:
@@ -2939,16 +3035,92 @@ class SliceWindow(QMainWindow):
         self.rig._save()
 
     def _overview_toggled(self, on: bool) -> None:
+        """The first overview: over the live upper picture at the opacity
+        chosen (`Blended`), else held alone."""
         if on:
             image = self._overview_frame()
             if image is None:
                 self.refuse("Take the first overview first.")
                 self.overview_switch.setChecked(False)
                 return
-            self.view.hold(image)
+            live = (self.role == "upper" and self.camera is not None
+                    and tuple(self.camera.resolution)
+                    == (image.shape[1], image.shape[0]))
+            if live:
+                self.view.set_camera(Blended(
+                    self.camera, image, self.overview_opacity.value() / 100))
+                self.view.resume()
+            else:
+                self._unblend()
+                self.view.hold(image)
         else:
+            self._unblend()
             self.view.resume()
         self._refresh()
+
+    def _unblend(self) -> None:
+        if isinstance(self.view._camera, Blended):
+            self.view.set_camera(self.camera)
+
+    def _opacity_changed(self, value: int) -> None:
+        for slider, label in self._opacity_sliders:
+            slider.blockSignals(True)
+            slider.setValue(value)
+            slider.blockSignals(False)
+            label.setText(f"{value}%")
+        if isinstance(self.view._camera, Blended):
+            self.view._camera.opacity = value / 100
+
+    def _dish_overview_toggled(self, on: bool) -> None:
+        """While the dish is moved: the upper camera to the overview
+        position and the first overview over its live picture, for the dish
+        to be put back by hand; off, the microscope again."""
+        if on:
+            if self._moving != "move" or self._overview_frame() is None:
+                self._dish_overview_off()
+                return
+            self._blend_wanted = True
+            if self._at_overview_pose():
+                self._show_upper_blended()
+            elif not self._run(self.rig.to_overview_pose,
+                               "going to the overview position",
+                               then=lambda _r: self._show_upper_blended()):
+                self._dish_overview_off()
+                return
+        else:
+            self._blend_wanted = False
+            self._unblend()
+            if self._moving == "move" and self.shown != "microscope":
+                self._show_role("microscope")
+        self._refresh()
+
+    def _dish_overview_off(self) -> None:
+        """The Dish page's Show overview off, no camera switched."""
+        self._blend_wanted = False
+        self.dish_overview_switch.blockSignals(True)
+        self.dish_overview_switch.setChecked(False)
+        self.dish_overview_switch.blockSignals(False)
+        self._unblend()
+
+    def _show_upper_blended(self) -> None:
+        if not self._blend_wanted:
+            return
+        if self.shown == "upper" and self.role == "upper" \
+                and self.camera is not None:
+            self._apply_blend()
+        else:
+            self._show_role("upper")        # blended once it opens
+        self._refresh()
+
+    def _apply_blend(self) -> None:
+        image = self._overview_frame()
+        if (image is None or self.role != "upper" or self.camera is None
+                or tuple(self.camera.resolution)
+                != (image.shape[1], image.shape[0])):
+            return
+        self.view.set_camera(Blended(self.camera, image,
+                                     self.dish_opacity.value() / 100))
+        self.view.resume()
 
     def _overview_frame(self) -> np.ndarray | None:
         """The first overview: what the slice's names are measured on."""
@@ -2961,10 +3133,8 @@ class SliceWindow(QMainWindow):
         before = self._dish_before()
         if before is None:
             return []
-        marks = [overlays.Circle(center=(round(before.center[0]),
-                                         round(before.center[1])),
-                                 radius=round(before.radius),
-                                 color=RIM_COLOR, thickness=2)]
+        # No rim drawn: the bench's upper camera does not see all of it.
+        marks = []
         match = self.state.overview_match
         if match is None:
             return marks
@@ -3097,6 +3267,7 @@ class SliceWindow(QMainWindow):
 
     def _end_move(self) -> None:
         self._move_timer.stop()
+        self._dish_overview_off()
         self._moving = None
         self._before = None
         self._move_rim = None
@@ -3146,6 +3317,7 @@ class SliceWindow(QMainWindow):
         if self._moving != "move" or self._turned_too_far():
             return
         self._move_timer.stop()
+        self._dish_overview_off()
         self._moving = "upper"
         self.move_line.setText("Going to the overview position…")
         if not self._run(self.rig.to_overview_pose,
@@ -3225,10 +3397,8 @@ class SliceWindow(QMainWindow):
         self._move_work = None
         if self._moving != "upper":
             return
-        if isinstance(found, NotFound):
-            self._move_failed(str(found))
-            return
-        self._move_rim = found
+        # No rim found: the microscope looks wider for the picture before.
+        self._move_rim = None if isinstance(found, NotFound) else found
         self._moving = "micro"
         self.move_line.setText("Finding the grid…")
         self._show_role("microscope")
@@ -3250,18 +3420,25 @@ class SliceWindow(QMainWindow):
         after = frame.copy()
         before = self._before[1]
         registration = registration_of(match)
-        last_rim = held.rim_center or held.dish_center
-        rim_shift = (np.subtract(self._move_rim.center, last_rim)
-                     / self.state.rim_to_slice)
-        guess = micro_shift(registration, rim_shift)
+        last_rim = held.rim_center or (held.dish_center if held.rim_seen
+                                       else None)
         mm_per_px, pitch, corner = self._grid_settings()
-        search = OVERLAP_SEARCH_MM / mm_per_px
+        if self._move_rim is not None and last_rim is not None:
+            rim_shift = (np.subtract(self._move_rim.center, last_rim)
+                         / self.state.rim_to_slice)
+            guess = micro_shift(registration, rim_shift)
+            search, rough = OVERLAP_SEARCH_MM / mm_per_px, True
+        else:
+            guess = np.zeros(2)
+            search, rough = OVERLAP_WIDE_MM / mm_per_px, False
 
         def look():
             try:
                 overlap = match_overlap(before, after, guess, search)
                 shift, why = np.asarray(overlap.shift), ""
             except NotFound as refused:
+                if not rough:
+                    raise
                 shift, why = guess, str(refused)
             try:
                 found = find_grid(after, pitch, corner, mm_per_px)
@@ -3283,7 +3460,8 @@ class SliceWindow(QMainWindow):
         shift, why, found, after = result
         moved = upper_shift(registration_of(match), shift)
         held.shift = tuple(float(v) for v in np.add(held.shift, moved))
-        held.rim_center = tuple(float(v) for v in self._move_rim.center)
+        if self._move_rim is not None:
+            held.rim_center = tuple(float(v) for v in self._move_rim.center)
         held.moves += 1
         self.rig._save()
         mm = np.asarray(shift) * self._grid_settings()[0]
@@ -4123,6 +4301,11 @@ class SliceWindow(QMainWindow):
         self.finish_move.setEnabled(self._moving == "move" and free
                                     and not self._turned_too_far())
         self.cancel_move.setEnabled(self._moving == "move")
+        self.dish_overview_switch.setEnabled(
+            self._moving == "move" and (free or self._blend_wanted)
+            and self.state.slice_overview is not None
+            and self.state.overview_pose is not None)
+        self.dish_opacity.setEnabled(isinstance(self.view._camera, Blended))
 
     def _show_overview_card(self, free: bool) -> None:
         state = self.state
@@ -4163,7 +4346,13 @@ class SliceWindow(QMainWindow):
         self.match_button.setEnabled(
             self._matching is None and self._microscope_shown()
             and held is not None)
+        self.retake_overview.setEnabled(
+            self._overviewing is None and self.role == "upper"
+            and self.camera is not None and pose is not None
+            and held is not None)
         self.overview_switch.setEnabled(held is not None)
+        self.overview_opacity.setEnabled(
+            isinstance(self.view._camera, Blended))
         self.new_slice_button.setEnabled(held is not None)
 
     # -- what is shown -------------------------------------------------------

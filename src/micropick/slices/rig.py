@@ -269,12 +269,24 @@ class Rig:
         if self.mock:
             api.home_robot()
         else:
-            log.info("%s", robot_clock.sync_clock(api))
-            self._end_active_run(api)
-            api.create_run(verbose=False)
-            labware.ensure_definitions(api, verbose=False)
-            api.load_pipette(verbose=False)
-            api.home_robot(verbose=False)
+            # Each part timed into the log: a slow Home says where it waits
+            # (the bench, 2026-12-28).
+            took = []
+
+            def timed(what, fn, *args, **kwargs):
+                start = time.monotonic()
+                result = fn(*args, **kwargs)
+                took.append(f"{what} {time.monotonic() - start:.1f} s")
+                return result
+
+            log.info("%s", timed("clock", robot_clock.sync_clock, api))
+            timed("last session", self._end_active_run, api)
+            timed("new session", api.create_run, verbose=False)
+            timed("definitions", labware.ensure_definitions, api,
+                  verbose=False)
+            timed("pipette", api.load_pipette, verbose=False)
+            timed("home", api.home_robot, verbose=False)
+            log.info("home and connect: %s", ", ".join(took))
         self.forget()
         self._start(self._current_run())
         wanted = dict(self.state.deck)
