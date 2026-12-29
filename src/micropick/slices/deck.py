@@ -16,7 +16,7 @@ surfaces are this program's. No Qt here.
 from __future__ import annotations
 
 __all__ = ["DEVICES", "NAMES", "SLOTS", "TRASH_SLOT", "contents",
-           "device_in", "problems", "slot_of"]
+           "device_in", "problems", "refusal", "slot_of"]
 
 MICROSCOPE = "microscope"
 LOWER_CAMERA = "lower_camera"
@@ -24,6 +24,18 @@ DEVICES = (MICROSCOPE, LOWER_CAMERA)
 NAMES = {MICROSCOPE: "Microscope", LOWER_CAMERA: "Lower camera"}
 SLOTS = range(1, 12)
 TRASH_SLOT = 12
+# Slots a device may not stand in, and why. Slot 3: the upper camera over a
+# microscope there takes the head into the robot's edge (the bench,
+# 2026-12-28).
+NOT_IN = {MICROSCOPE: {3: "the head hits the robot's edge when the upper "
+                          "camera looks at it"}}
+
+
+def refusal(device: str, slot: int) -> str:
+    """Why `device` may not stand in `slot`, as a sentence, or ""."""
+    why = NOT_IN.get(device, {}).get(slot)
+    return f"Slot {slot} takes no {NAMES[device].lower()}: {why}." if why \
+        else ""
 
 
 def slot_of(state, device: str) -> int | None:
@@ -49,7 +61,9 @@ def problems(state, loaded: dict, *, ignore: tuple[str, ...] = ()
     `loaded` is the session's labware by slot (`labware.loaded_labware`);
     load names in `ignore` (the manual tip's rack, which stands in the air)
     are not looked at."""
-    found = []
+    found = [refusal(device, slot_of(state, device)) for device in DEVICES
+             if slot_of(state, device) is not None
+             and refusal(device, slot_of(state, device))]
     for slot in sorted(map(int, state.deck)):
         wanted = state.deck[str(slot)]
         device = device_in(state, slot)

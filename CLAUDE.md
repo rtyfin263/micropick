@@ -1045,12 +1045,17 @@ to look or full) asks which well to go on from, the next by default, A1 after a
 full plate, and forgets the alignment (`Rig.replace_plate`); another labware in
 the slot starts over.
 
-Its window is three stages on a `StepBar` (SLICE_PLAN §9, `slices.steps`, no Qt):
-Setup › Plate › Picking. Setup, before water, has a bar of its own under it,
-Connect › Deck › Tip › Heights › Slice (Slice: the Overview card's first overview
-and match, the Grid card's first numbering). Slice done says "Add water to the
-dish." and goes on to Plate (the plate's corners centered, a well tried), Plate
-done to Picking (`_go_on`, only as a step becomes done on its own page). Two
+Its window is four stages on a `StepBar` (SLICE_PLAN §9, `slices.steps`, no Qt):
+Setup › Plate › Slice › Picking. Setup has a bar of its own under it, Connect ›
+Deck › Tip › Heights. Plate (the plate's corners centered, a well tried) comes
+before the slice is cut, Slice (the Overview card's first overview and match,
+the Grid card's first numbering, dry) once it is in the dish, to be worked on
+at once (the operator, 2026-12-28). Plate done goes on to Slice, Slice done says
+"Slice numbered. Add water to the dish." and goes on to Picking (`_go_on`, only
+as a step becomes done on its own page). A step's page opens on its camera
+(`window.STEP_CAMERA`: Tip the microscope, Slice the upper camera; Heights that
+of the surface chosen, `SURFACE_CAMERA`), not while a run holds the robot or the
+dish is moved; the buttons over the picture switch it after. Two
 pages are apart from the steps. Manual (the hand controls: Liquid, Frames) is
 the top bar's last tab, beside Picking (`steps.MANUAL`, `STAGES`), opened from
 any page at any time, left by any tab or its Back (to the page it was opened
@@ -1111,7 +1116,9 @@ Microscope, the Lower camera, a labware or nothing, and a switch On a platform
 (`Rig.set_slot`); one platform height for all slots. What a slot is for comes
 from what stands there, never a setting: the microscope's slot is the slice's,
 the lower camera's the washing plate's. The two devices are this program's,
-never told to the robot, each in one slot at most, a labware there taken off;
+never told to the robot, each in one slot at most, a labware there taken off,
+the microscope never in slot 3 (the upper camera over it takes the head into
+the robot's edge, `deck.NOT_IN`);
 each has a surface Z typed on the Heights card until step 4 measures it. A jog
 step stops over its slot 1 mm under a surface measured, 2 mm under one typed
 (`surface.floors`, `Rig.jog_limits`: only the jog's envelope, never `Motion`'s,

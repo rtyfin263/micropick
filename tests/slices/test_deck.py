@@ -66,17 +66,17 @@ def test_the_microscope_takes_the_plate_off_its_slot(rig):
 
 def test_a_device_moves_and_one_slot_holds_one_thing(rig):
     rig.set_slot(2, "microscope", False)
-    rig.set_slot(3, "microscope", False)
-    assert rig.state.microscope_slot == 3
-    rig.set_slot(3, "lower_camera", False)
-    assert rig.state.lower_camera_slot == 3
+    rig.set_slot(6, "microscope", False)
+    assert rig.state.microscope_slot == 6
+    rig.set_slot(6, "lower_camera", False)
+    assert rig.state.lower_camera_slot == 6
     assert rig.state.microscope_slot is None
-    rig.set_slot(3, PLATE, False)
+    rig.set_slot(6, PLATE, False)
     assert rig.state.lower_camera_slot is None
-    assert rig.labware["3"].load_name == PLATE
-    rig.set_slot(3, "", False)
-    assert deck.contents(rig.state, 3) == ""
-    assert "3" not in rig.labware
+    assert rig.labware["6"].load_name == PLATE
+    rig.set_slot(6, "", False)
+    assert deck.contents(rig.state, 6) == ""
+    assert "6" not in rig.labware
 
 
 def test_a_platform_per_slot_and_its_height_on_the_labware(rig):
@@ -121,3 +121,17 @@ def test_a_labware_where_a_device_stands_is_a_problem(rig):
     rig.state.microscope_slot = 5            # as an old file could have it
     problems = rig.deck_problems()
     assert problems == [f"Slot 5 holds both the microscope and {PLATE}."]
+
+
+def test_the_microscope_is_refused_in_slot_3(rig):
+    # The upper camera over a microscope there takes the head into the
+    # robot's edge (the bench, 2026-12-28).
+    with pytest.raises(SliceRefused, match="Slot 3 takes no microscope"):
+        rig.set_slot(3, deck.MICROSCOPE, False)
+    assert rig.state.microscope_slot is None
+    rig.set_slot(3, deck.LOWER_CAMERA, False)
+    assert rig.state.lower_camera_slot == 3
+    # one placed there before is a problem of the deck
+    rig.state.microscope_slot = 3
+    assert any("Slot 3 takes no microscope" in problem
+               for problem in rig.deck_problems())

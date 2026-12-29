@@ -50,25 +50,30 @@ def test_the_tip_is_done_only_on_and_with_the_microscope_calibrated():
                               calibrated=True)).done
 
 
-def test_setup_then_the_plate_then_picking_which_is_never_done():
+def test_setup_then_the_plate_then_the_slice_then_picking():
+    # The plate before the slice: a slice is worked on at once once cut
+    # (the operator, 2026-12-28). Picking is never done.
     tool = Facts(connected=True, tip_on=True, calibrated=True,
                  microscope_placed=True)
-    assert first_open(tool) == "slice"
-    assert state("slice", tool).todo.startswith("Take the first overview")
+    assert first_open(tool) == "plate"
+    aligned = Facts(connected=True, tip_on=True, calibrated=True,
+                    microscope_placed=True, plate_aligned=True)
+    assert state("plate", aligned).done
+    assert first_open(aligned) == "slice"
+    assert state("slice", aligned).todo.startswith("Take the first overview")
+    picking = state("picking", aligned)
+    assert picking.need == "Number the slice first."
+    assert picking.need_step == "slice"
     numbered = Facts(connected=True, tip_on=True, calibrated=True,
                      microscope_placed=True, numbered=True)
-    assert state("slice", numbered).done
-    assert first_open(numbered) == "plate"
-    picking = state("picking", numbered)
-    assert picking.need == "Align the plate first."
-    assert picking.need_step == "plate"
-    aligned = Facts(connected=True, tip_on=True, calibrated=True,
-                    microscope_placed=True, numbered=True,
-                    plate_aligned=True)
-    assert not state("picking", aligned).done
-    assert first_open(aligned) == STEPS[-1] == "picking"
+    assert state("picking", numbered).need == "Align the plate first."
+    both = Facts(connected=True, tip_on=True, calibrated=True,
+                 microscope_placed=True, numbered=True,
+                 plate_aligned=True)
+    assert not state("picking", both).done
+    assert first_open(both) == STEPS[-1] == "picking"
     for step in ASIDE:
-        assert state(step, aligned).need == ""
+        assert state(step, both).need == ""
         assert state(step, numbered).need == "Align the plate first."
     # Manual, from any page, needs only the robot.
     assert state("manual", Facts(connected=True)).need == ""
@@ -76,8 +81,9 @@ def test_setup_then_the_plate_then_picking_which_is_never_done():
 
 
 def test_each_page_is_under_its_stage():
-    assert [stage_of(step) for step in SETUP] == ["setup"] * 5
+    assert [stage_of(step) for step in SETUP] == ["setup"] * 4
     assert stage_of("plate") == "plate"
+    assert stage_of("slice") == "slice"
     assert stage_of("picking") == stage_of("dish") == "picking"
     assert stage_of("manual") == "manual"                  # its own tab
 
@@ -91,7 +97,7 @@ def test_heights_want_the_tool_and_are_skipped_on_opening():
     on = Facts(connected=True, tip_on=True, calibrated=True,
                microscope_placed=True)
     assert not state("heights", on).done
-    assert first_open(on) == "slice"           # optional: never opened on
+    assert first_open(on) == "plate"           # optional: never opened on
     measured = Facts(connected=True, tip_on=True, surfaces_measured=True)
     assert state("heights", measured).done
 

@@ -482,6 +482,9 @@ class Rig:
             raise ValueError(device)
         if slot not in deck.SLOTS:
             raise SliceRefused(f"Slot {slot} takes no {deck.NAMES[device]}.")
+        problem = deck.refusal(device, slot)
+        if problem:
+            raise SliceRefused(problem)
         if str(slot) in self.state.deck or str(slot) in self.labware:
             self.unload(slot)
         self._take_device_from(slot)

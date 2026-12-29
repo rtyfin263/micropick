@@ -1,10 +1,12 @@
 """Slice picking's pages, in the order of the work (SLICE_PLAN §9).
 
-Three stages on the top bar: Setup › Plate › Picking. Setup, before water, is
-steps of its own on a bar under it - Connect › Deck › Tip › Heights › Slice
-(the connection, the deck and folders, the tool and the microscope's map, the
-surfaces, then the slice's first overview and numbering); once done, water is
-added and Plate (the plate aligned, a well tried) follows, then Picking.
+Four stages on the top bar: Setup › Plate › Slice › Picking. Setup is steps
+of its own on a bar under it - Connect › Deck › Tip › Heights (the connection,
+the deck and folders, the tool and the microscope's map, the surfaces); then
+Plate (the plate aligned, a well tried), which can be done before the slice is
+cut; then Slice (its first overview and numbering, dry), done as soon as the
+slice is in the dish, water added once done, then Picking (the operator,
+2026-12-28: a slice is worked on at once once cut).
 Manual (the hand controls) is the bar's last tab, beside Picking, opened from
 any page at any time and needing only the robot connected; it is no step and
 never done. Dish (the dish moved and its shift measured) is on no bar
@@ -41,9 +43,9 @@ __all__ = [
     "state",
 ]
 
-SETUP = ("connect", "deck", "tip", "heights", "slice")
-STEPS = (*SETUP, "plate", "picking")
-STAGES = ("setup", "plate", "picking", "manual")
+SETUP = ("connect", "deck", "tip", "heights")
+STEPS = (*SETUP, "plate", "slice", "picking")
+STAGES = ("setup", "plate", "slice", "picking", "manual")
 ASIDE = ("dish",)
 MANUAL = "manual"
 TITLES = {"connect": "Connect", "deck": "Deck", "tip": "Tip",
@@ -103,8 +105,8 @@ def _needs(step: str, facts: Facts) -> list[tuple[bool, str, str]]:
         return [connected, tool]
     if step in ("picking", *ASIDE):
         return [connected, tool,
-                (facts.numbered, "Number the slice first.", "slice"),
-                (facts.plate_aligned, "Align the plate first.", "plate")]
+                (facts.plate_aligned, "Align the plate first.", "plate"),
+                (facts.numbered, "Number the slice first.", "slice")]
     return []
 
 

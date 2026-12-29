@@ -99,7 +99,7 @@ def test_connected_without_the_microscope_it_opens_on_the_deck(connected):
     window = connected
     assert window.step == "deck"
     chips = window.step_bar.chips
-    assert [chip.done for chip in chips] == [True, False, False, False, False]
+    assert [chip.done for chip in chips] == [True, False, False, False]
     assert window.page_banners["deck"].isHidden()
     assert window.page_bodies["deck"].isEnabled()
     assert not window.footer.next.isEnabled()
@@ -577,6 +577,10 @@ def test_the_overview_names_the_cuboids_over_the_whole_slice(
     window.overview_switch.setChecked(False)
 
     window._show_step("slice")
+    # Slice's page opens on the upper camera; the grid is the microscope's
+    _until(app, lambda: window._opening is None and window.role == "upper",
+           timeout=20.0)
+    show("microscope")
     window._find_grid()
     _until(app, lambda: window._gridding is None, timeout=30.0)
     assert window.state.slice_overview.lattice is not None
@@ -589,11 +593,12 @@ def test_the_overview_names_the_cuboids_over_the_whole_slice(
     i, j = lattice.index(window.state.slice_overview.dish_center)
     assert 0.0 <= i < 1.0 and 0.0 <= j < 1.0
     first = dict(window._names)
-    # Setup done: water, then the plate.
-    _until(app, lambda: window.step == "plate")
+    # The slice numbered: water, then Picking, which waits for the plate.
+    _until(app, lambda: window.step == "picking")
     assert not window.step_bar.isVisible() or window.step_bar.isHidden()
+    assert not window.page_bodies["picking"].isEnabled()
 
-    # A plate put down and aligned: Picking, by itself.
+    # A plate put down and aligned: Picking, open.
     from datetime import datetime, timezone
 
     from micropick.slices.store import Placement
@@ -863,11 +868,11 @@ def test_the_overview_names_the_cuboids_over_the_whole_slice(
 
     # Manual's tab and back by another tab, the picture as it was: picking
     # goes on.
-    window.stage_bar.chips[3].click()
+    window.stage_bar.chips[4].click()
     assert window.step == "manual"
     window.stage_bar.chips[0].click()              # elsewhere: no look yet
     assert window.step != "manual" and window._manual_pending
-    window.stage_bar.chips[2].click()              # Picking: looked at
+    window.stage_bar.chips[3].click()              # Picking: looked at
     _until(app, lambda: window._manual_check is None
            and not window._manual_check_due, timeout=20.0)
     assert window.step == "picking"
@@ -931,7 +936,7 @@ def test_the_mock_slice_is_overviewed_matched_and_numbered(app, connected):
     window._refresh()
     assert window.state.slice_overview.lattice is not None, (
         window.grid_line.text(), refused)
-    assert window.step_bar.chips[4].done
+    assert window.stage_bar.chips[2].done
 
 
 def test_the_overview_position_keeps_the_tool_over_the_dish(app, connected):
@@ -1043,15 +1048,15 @@ def test_manual_is_a_tab_beside_picking_from_any_page(connected):
     window = connected
     window._show_step("deck")
     assert not window.stop_button.isHidden()
-    assert len(window.stage_bar.chips) == 4
-    window.stage_bar.chips[3].click()
+    assert len(window.stage_bar.chips) == 5
+    window.stage_bar.chips[4].click()
     assert window.step == "manual"
     assert window.manual_back.text() == "Back to Deck"
     assert not window.manual_line.isVisibleTo(window)   # Picking's check only
     assert window.page_bodies["manual"].isEnabled()      # robot only
     window.manual_back.click()
     assert window.step == "deck"
-    window.stage_bar.chips[3].click()
+    window.stage_bar.chips[4].click()
     window.stage_bar.chips[1].click()              # any tab leaves it
     assert window.step == "plate"
 
@@ -1123,3 +1128,25 @@ def test_stop_stops_the_robot_at_once(connected, monkeypatch):
     assert said.count(STOPPED) == 1
     assert ("create_run",) in window.rig.api.calls  # the mock's stop
     assert not window.rig.lease.busy
+
+
+def test_a_steps_page_opens_on_its_camera(app, connected):
+    """Tip on the microscope, Slice on the upper camera, Heights on the
+    camera of the surface chosen (the operator, 2026-12-28)."""
+    window = connected
+
+    def shown(role):
+        _until(app, lambda: window._opening is None and window.role == role,
+               timeout=20.0)
+        return window.shown == role
+
+    window._show_step("slice")
+    assert shown("upper")
+    window._show_step("tip")
+    assert shown("microscope")
+    window.state.lower_camera_slot = 2
+    window._show_step("heights")
+    window._choose_surface("lower_camera")
+    assert shown("lower")
+    window._choose_surface("microscope")
+    assert shown("microscope")

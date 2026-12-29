@@ -237,6 +237,14 @@ def lattice_of(held: SliceOverview) -> Lattice | None:
 SURFACE_ORDER = (slice_deck.LOWER_CAMERA, slice_deck.MICROSCOPE)
 
 
+# The camera a step's page shows as it opens (the operator, 2026-12-28): the
+# Tip's the microscope, Slice's the upper camera; Heights' that of the surface
+# chosen (`SURFACE_CAMERA`). The buttons over the picture switch it after.
+STEP_CAMERA = {"tip": "microscope", "slice": "upper"}
+SURFACE_CAMERA = {slice_deck.LOWER_CAMERA: "lower",
+                  slice_deck.MICROSCOPE: "microscope"}
+
+
 def next_name(name: str, today: datetime | None = None) -> str:
     """"S12" -> "S13": the number at its end one more, else "-2" added; a
     date at its start ("20261228_T1_S1") made today's."""
@@ -727,6 +735,7 @@ class SliceWindow(QMainWindow):
         if step in SETUP:
             self._setup_step = step
         self.side.setCurrentWidget(self.pages[step])
+        self._follow_step_camera()
         if step == "picking" and self._manual_pending:
             # Manual was opened from Picking: the picture looked at again.
             self._manual_pending = False
@@ -754,14 +763,14 @@ class SliceWindow(QMainWindow):
     def _go_on(self, states) -> None:
         """Slice done: water in the dish, then Plate. Plate done: Picking.
         Only as it becomes done on its own page."""
-        for step, after in (("slice", "plate"), ("plate", "picking")):
+        for step, after in (("plate", "slice"), ("slice", "picking")):
             was = self._was_done.get(step)
             done = states[step].done
             self._was_done[step] = done
             if was is False and done and self.step == step \
                     and self._moving is None:
                 if step == "slice":
-                    self.tell("Setup done. Add water to the dish.")
+                    self.tell("Slice numbered. Add water to the dish.")
                 QTimer.singleShot(0, lambda a=after: self._show_step(a))
 
     def _meet_need(self, step: str) -> None:
@@ -776,10 +785,14 @@ class SliceWindow(QMainWindow):
         facts = self._facts()
         if not self._step_chosen and self._moving is None \
                 and self.step not in (*ASIDE, MANUAL):
-            self.step = steps.first_open(facts)
+            first = steps.first_open(facts)
+            changed = first != self.step
+            self.step = first
             if self.step in SETUP:
                 self._setup_step = self.step
             self.side.setCurrentWidget(self.pages[self.step])
+            if changed:
+                QTimer.singleShot(0, self._follow_step_camera)
         states = {step: steps.state(step, facts)
                   for step in (*STEPS, *ASIDE, MANUAL)}
         self._go_on(states)
@@ -787,8 +800,8 @@ class SliceWindow(QMainWindow):
         setup_done = all(states[step].done or step in OPTIONAL
                          for step in SETUP)
         self.stage_bar.set_state(STAGES.index(stage),
-                                 [setup_done, states["plate"].done, False,
-                                  False])
+                                 [setup_done, states["plate"].done,
+                                  states["slice"].done, False, False])
         self.step_bar.setVisible(stage == "setup")
         self.step_bar.set_state(SETUP.index(self._setup_step),
                                 [states[step].done for step in SETUP])
@@ -972,7 +985,21 @@ class SliceWindow(QMainWindow):
         if device != self._surface_device:
             self._surface_device = device
             self._stage = None
+        self._follow_step_camera()
         self._refresh()
+
+    def _follow_step_camera(self) -> None:
+        """The camera the shown step's page looks with (`STEP_CAMERA`,
+        Heights' by the surface chosen), unless a run holds the robot or the
+        dish is being moved: then the picture stays as it is."""
+        if self.step == "heights":
+            role = SURFACE_CAMERA.get(self._surface_device)
+        else:
+            role = STEP_CAMERA.get(self.step)
+        if (role is None or role == self.shown or self._moving is not None
+                or self.rig.lease.holding_run):
+            return
+        self._show_role(role)
 
     def _placed_surfaces(self) -> list[str]:
         return [device for device in SURFACE_ORDER
@@ -1043,6 +1070,7 @@ class SliceWindow(QMainWindow):
                 if surface.measured_at(self.state, d) is None]
         if left:
             self._surface_device = left[0]
+            self._follow_step_camera()
 
     def _surface_words(self) -> tuple[str, str]:
         """The chosen surface's line and the stage's."""
