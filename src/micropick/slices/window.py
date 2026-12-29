@@ -253,6 +253,12 @@ OVERLAP_WIDE_MM = 1.5
 OVERVIEW_OPACITY = 50
 
 
+def whole(widget: QWidget) -> QWidget:
+    """`widget` never narrower than its words."""
+    widget.setMinimumWidth(widget.sizeHint().width())
+    return widget
+
+
 class Blended:
     """The view's camera while the first overview is shown over the live
     upper picture: each frame read with the overview laid over it at
@@ -1595,14 +1601,15 @@ class SliceWindow(QMainWindow):
         self.move_line.setWordWrap(True)
         reserve(self.move_line)
         inner.addWidget(self.move_line)
-        row = QHBoxLayout()
         self.dish_overview_switch = Switch("Show overview", parent=box)
         self.dish_overview_switch.setToolTip(
             "The upper camera at the overview position, the first overview "
             "over its live picture.")
         self.dish_overview_switch.toggled.connect(
             self._dish_overview_toggled)
-        row.addWidget(self.dish_overview_switch)
+        whole(self.dish_overview_switch)
+        inner.addWidget(self.dish_overview_switch)
+        row = QHBoxLayout()
         self.dish_opacity, self.dish_opacity_label = self._opacity_row(box,
                                                                        row)
         inner.addLayout(row)
@@ -1626,12 +1633,14 @@ class SliceWindow(QMainWindow):
         slider = QSlider(Qt.Orientation.Horizontal, box)
         slider.setRange(0, 100)
         slider.setValue(OVERVIEW_OPACITY)
-        slider.setMinimumWidth(240)
+        slider.setMinimumWidth(160)
         slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         slider.setToolTip(
             "The overview over the live upper picture, in percent.")
         slider.valueChanged.connect(self._opacity_changed)
         label = QLabel(f"{OVERVIEW_OPACITY}%", box)
+        label.setMinimumWidth(label.fontMetrics().horizontalAdvance("100%")
+                              + 4)
         row.addWidget(slider, 1)
         row.addWidget(label)
         self._opacity_sliders = [*getattr(self, "_opacity_sliders", ()),
@@ -1715,18 +1724,19 @@ class SliceWindow(QMainWindow):
         for button in (self.take_overview, self.retake_overview,
                        self.match_button):
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            column.addWidget(button)
-        row = QHBoxLayout()
+            column.addWidget(whole(button))
         self.overview_switch = Switch("Show overview", parent=box)
         self.overview_switch.toggled.connect(self._overview_toggled)
-        row.addWidget(self.overview_switch)
+        whole(self.overview_switch)
+        column.addWidget(self.overview_switch)
+        row = QHBoxLayout()
         self.overview_opacity, self.opacity_label = self._opacity_row(box,
                                                                       row)
+        column.addLayout(row)
         self.new_slice_button = secondary_button("New slice", box)
         self.new_slice_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.new_slice_button.clicked.connect(self._new_slice)
-        row.addWidget(self.new_slice_button)
-        column.addLayout(row)
+        column.addWidget(whole(self.new_slice_button))
         return box
 
     def _liquid_card(self) -> QWidget:
@@ -1837,9 +1847,7 @@ class SliceWindow(QMainWindow):
         self.well_button.setToolTip("The tool over the chosen well, as the "
                                     "plate lies.")
         self.well_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        # Its words whole, however narrow the card.
-        self.well_button.setMinimumWidth(
-            self.well_button.sizeHint().width())
+        whole(self.well_button)
         self.well_button.clicked.connect(self._go_to_well)
         row.addWidget(self.well_button)
         column.addLayout(row)
