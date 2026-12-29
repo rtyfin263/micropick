@@ -1041,7 +1041,9 @@ is refused until then and goes through them (`Rig.to_aligned_well`: the axis
 at R·nominal + t, the holder's offset in the poses, at the rim's height plus Z
 over the rim). Wells fill in the drawing's order: a Dispense where Go to the
 well left the tool fills that well and chooses the next (`Rig.well_filled`),
-after the last the plate is full and Tip go to well gray. Plate replaced… (out
+after the last the plate is full and Tip go to well gray. Camera go to well beside
+it puts the upper camera over the chosen well (`Rig.to_photo`, the tip raised first)
+and shows it, gray until the plate is aligned and Upper camera on A1 saved. Plate replaced… (out
 to look or full) asks which well to go on from, the next by default, A1 after a
 full plate, and forgets the alignment (`Rig.replace_plate`); another labware in
 the slot starts over.
@@ -1172,6 +1174,8 @@ logged with the robot's reason (`Rig._last_command_error`) and named after
 held every button gray), said as `window.ROBOT_SLOW`; a new robot session first
 stops a current one the robot will not start another over (`Rig._end_active_run`,
 else `RunAlreadyActive`). A job's start, failure and every refusal go into the log.
+Enter in a field, or a press anywhere else in the window, takes the keyboard
+off it (`SliceWindow.eventFilter`), so the robot's keys work again.
 On the Tip page, while a job runs, the footer's left says RUNNING, the job
 and its seconds (`window._show_busy`, `BUSY_SHOWN`): some take a while.
 

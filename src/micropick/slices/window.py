@@ -28,7 +28,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import requests
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QDoubleValidator, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup,
                                QSlider,
@@ -625,6 +625,9 @@ class SliceWindow(QMainWindow):
         self._setup_step = SETUP[0]
         self._bind_keys()
         QApplication.instance().focusChanged.connect(self._focus_moved)
+        # Enter in a field, or a click anywhere else, takes the keyboard off
+        # it, so the robot's keys work again (`eventFilter`).
+        QApplication.instance().installEventFilter(self)
 
         self._found: Corner | None = None
         # The grid last looked for (`grid`): found, or why not.
@@ -1868,19 +1871,25 @@ class SliceWindow(QMainWindow):
         self.upper_offset_button.clicked.connect(self._mark_upper_offset)
         upper.addWidget(self.upper_offset_button)
         column.addLayout(upper)
-        row = QHBoxLayout()
         self.replaced_button = secondary_button("Plate replaced…", box)
         self.replaced_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.replaced_button.clicked.connect(self._plate_replaced)
-        row.addWidget(self.replaced_button)
-        row.addStretch(1)
+        column.addWidget(whole(self.replaced_button))
+        row = QHBoxLayout()
         self.well_button = secondary_button("Tip go to well (G)", box)
         self.well_button.setToolTip("The tool over the chosen well, as the "
                                     "plate lies.")
         self.well_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         whole(self.well_button)
         self.well_button.clicked.connect(self._go_to_well)
-        row.addWidget(self.well_button)
+        row.addWidget(self.well_button, 1)
+        self.camera_well_button = secondary_button("Camera go to well", box)
+        self.camera_well_button.setToolTip(
+            "The upper camera over the chosen well, as the plate lies.")
+        self.camera_well_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        whole(self.camera_well_button)
+        self.camera_well_button.clicked.connect(self._camera_to_well)
+        row.addWidget(self.camera_well_button, 1)
         column.addLayout(row)
         return box
 
@@ -2228,6 +2237,19 @@ class SliceWindow(QMainWindow):
                   "going to the well",
                   then=lambda r: self._reached_well(slot, well, r))
 
+    def _camera_to_well(self) -> None:
+        """The upper camera over the chosen well, as for a well's photo
+        (`Rig.to_photo`), and the upper camera shown."""
+        chosen = self.wells.chosen()
+        if chosen is None or not chosen[3]:
+            self.refuse("Choose a well.")
+            return
+        slot, _labware_id, definition, well = chosen
+        self._run(lambda: self.rig.to_photo(int(slot), definition, well),
+                  "moving the upper camera to the well",
+                  then=lambda _r: self._show_role("upper")
+                  if self.shown != "upper" else None)
+
     def _reached_well(self, slot, well: str, result) -> None:
         self._at_well = (str(slot), well, *result.pose[:2])
 
@@ -2376,6 +2398,9 @@ class SliceWindow(QMainWindow):
         self.upper_offset_line.setText(self._upper_offset_words())
         self.well_button.setEnabled(movable and fit is not None
                                     and not held.full)
+        self.camera_well_button.setEnabled(
+            free and definition is not None and fit is not None
+            and self.state.upper_offset_mm is not None)
 
     def _use_holder(self) -> None:
         holder = tool.points(self.state).holder
@@ -2704,6 +2729,28 @@ class SliceWindow(QMainWindow):
         if self._typing():
             QApplication.focusWidget().clearFocus()
         self._stop()
+
+    def eventFilter(self, watched, event) -> bool:
+        """While a field has the keyboard: Enter in it, after it has taken
+        the number, or a press anywhere in this window but a field, takes
+        the keyboard off it. Nothing is taken from anyone."""
+        kind = event.type()
+        if kind == QEvent.Type.MouseButtonPress:
+            if (isinstance(watched, QWidget) and self._typing()
+                    and watched.window() is self
+                    and not isinstance(watched, (QLineEdit,
+                                                 QAbstractSpinBox))):
+                QApplication.focusWidget().clearFocus()
+        elif (kind == QEvent.Type.KeyPress
+              and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+              and isinstance(watched, (QLineEdit, QAbstractSpinBox))
+              and isinstance(watched, QWidget) and watched.window() is self):
+            QTimer.singleShot(0, self._leave_field)
+        return False
+
+    def _leave_field(self) -> None:
+        if self._typing() and QApplication.focusWidget().window() is self:
+            QApplication.focusWidget().clearFocus()
 
     def _focus_moved(self, _old, _new) -> None:
         self.pad.set_note("\n".join(TYPING_HELP) if self._typing() else "")

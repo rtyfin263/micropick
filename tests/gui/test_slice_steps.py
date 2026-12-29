@@ -1253,3 +1253,48 @@ def test_the_tip_page_says_a_job_is_running(app, connected):
     window._refresh()
     assert not window.footer.tag.isVisibleTo(window)
     assert not window._busy_timer.isActive()
+
+
+def test_camera_go_to_well_waits_for_the_alignment_and_the_offset(app,
+                                                                  connected):
+    """Camera go to well puts the upper camera over the chosen well as the
+    plate lies: gray until the plate is aligned and the camera's offset
+    saved."""
+    window = connected
+    window._show_step("plate")
+    _until_free(app, window)
+    window._refresh()
+    assert window.camera_well_button.text() == "Camera go to well"
+    assert not window.camera_well_button.isEnabled()
+    assert (window.camera_well_button.minimumWidth()
+            >= window.camera_well_button.sizeHint().width())
+    assert (window.replaced_button.minimumWidth()
+            >= window.replaced_button.sizeHint().width())
+
+
+def test_enter_or_a_click_elsewhere_gives_the_keys_back(app, connected,
+                                                         monkeypatch):
+    """A field keeps the keyboard while typed in; Enter in it or a press
+    anywhere else in the window takes it off, so the robot's keys work."""
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QKeyEvent, QMouseEvent
+    from PySide6.QtWidgets import QApplication
+
+    window = connected
+    field = window.address_field
+    left = []
+    monkeypatch.setattr(field, "clearFocus", lambda: left.append(True))
+    monkeypatch.setattr(QApplication, "focusWidget", lambda: field)
+    assert window._typing()
+    press = QMouseEvent(QEvent.Type.MouseButtonPress, QPointF(1, 1),
+                        QPointF(1, 1), Qt.MouseButton.LeftButton,
+                        Qt.MouseButton.LeftButton,
+                        Qt.KeyboardModifier.NoModifier)
+    window.eventFilter(field, press)            # in the field: kept
+    assert left == []
+    window.eventFilter(window.robot_line, press)
+    assert left == [True]
+    enter = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return,
+                      Qt.KeyboardModifier.NoModifier)
+    window.eventFilter(field, enter)
+    _until(app, lambda: len(left) == 2)
