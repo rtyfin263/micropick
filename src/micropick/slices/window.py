@@ -104,7 +104,7 @@ FREQUENT = ("opentrons_96_tiprack_300ul", "corning_96_wellplate_360ul_flat",
 DEFAULT_FOLDER = "slices"
 OWN_KEYS = (("B", "Blow out", "_blow_out"),
             ("R", "Return over the aspirate point", "_return"),
-            ("G", "Go to the well", "_go_to_well"),
+            ("G", "Tip go to well", "_go_to_well"),
             ("S", "Save frame", "_save_frame"))
 # Picking with the surfaces as typed (`surface.floors`).
 # A command the robot did not finish in `rig.ROBOT_TIMEOUT_S`: it may still
@@ -126,7 +126,7 @@ HOLDER_SPAN = (-20.0, 20.0)
 # cross at the middle and the blade found, in colors of their own (BGR), and
 # how near the middle the corner counts as on it.
 ALIGN_MS = 250
-# A Dispense this near where Go to the well left the tool fills that well.
+# A Dispense this near where Tip go to well left the tool fills that well.
 AT_WELL_MM = 0.5
 # Left on, it turns itself off after this: it looks at every frame.
 ALIGN_LIMIT_MS = 5 * 60 * 1000
@@ -514,7 +514,7 @@ class SliceWindow(QMainWindow):
         # (`surface.STAGES`), None until it is over the surface.
         self._surface_device = SURFACE_ORDER[0]
         self._stage: int | None = None
-        # The well Go to the well reached: (slot, well, x, y), so that a
+        # The well Tip go to well reached: (slot, well, x, y), so that a
         # Dispense there fills it.
         self._at_well: tuple | None = None
 
@@ -1795,7 +1795,7 @@ class SliceWindow(QMainWindow):
                                    "find it.")
         self.offsets[1].setToolTip("Added to the drawing's corner well, to "
                                    "find it.")
-        self.offsets[2].setToolTip("Go to the well's height over the rim, "
+        self.offsets[2].setToolTip("Tip go to well's height over the rim, "
                                    "as the corners were centered.")
         offsets.addStretch(1)
         column.addLayout(offsets)
@@ -1833,8 +1833,13 @@ class SliceWindow(QMainWindow):
         self.replaced_button.clicked.connect(self._plate_replaced)
         row.addWidget(self.replaced_button)
         row.addStretch(1)
-        self.well_button = secondary_button("Go to the well (G)", box)
+        self.well_button = secondary_button("Tip go to well (G)", box)
+        self.well_button.setToolTip("The tool over the chosen well, as the "
+                                    "plate lies.")
         self.well_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        # Its words whole, however narrow the card.
+        self.well_button.setMinimumWidth(
+            self.well_button.sizeHint().width())
         self.well_button.clicked.connect(self._go_to_well)
         row.addWidget(self.well_button)
         column.addLayout(row)
@@ -2266,7 +2271,7 @@ class SliceWindow(QMainWindow):
         self._refresh()
 
     def _dispensed(self, _result) -> None:
-        """A Dispense where Go to the well left the tool fills that well:
+        """A Dispense where Tip go to well left the tool fills that well:
         the next is chosen."""
         at, self._at_well = self._at_well, None
         if at is None or self._pose is None:

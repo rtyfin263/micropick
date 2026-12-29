@@ -1035,12 +1035,12 @@ A1 (the drawing's corner well, 10 mm over its top, the well offset's X and Y
 added), the holder centered over it by hand just over the rim, A1 centered; the
 same for H12; the two poses give the plate's shift and turn
 (`Rig.mark_corner`, refused when their distance is 0.3 mm from the drawing's,
-the second forgotten), kept per slot (`SliceState.placements`). Go to the well
+the second forgotten), kept per slot (`SliceState.placements`). Tip go to well
 is refused until then and goes through them (`Rig.to_aligned_well`: the axis
 at R·nominal + t, the holder's offset in the poses, at the rim's height plus Z
 over the rim). Wells fill in the drawing's order: a Dispense where Go to the
 well left the tool fills that well and chooses the next (`Rig.well_filled`),
-after the last the plate is full and Go to the well gray. Plate replaced… (out
+after the last the plate is full and Tip go to well gray. Plate replaced… (out
 to look or full) asks which well to go on from, the next by default, A1 after a
 full plate, and forgets the alignment (`Rig.replace_plate`); another labware in
 the slot starts over.
