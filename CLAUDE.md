@@ -958,7 +958,10 @@ moves, never up and down, to just under the membrane (the calibration's Z,
 Drag out (`slices.drag`, `Rig.drag_out`, only from where Cut left the tool)
 pushes it between the cell's left and up to the nearest spot the suction's reach
 from every cuboid left, its way and the blades' (`blade_mm` from the corner)
-crossing none, in the picture; none is a refusal. Pick up (`slices.check`,
+crossing none, in the picture; none is a refusal. Its way starts left and up
+in turn, a small step each, for `drag_zigzag_mm` (0.3, steps 0.05; `drag.zigzag`,
+within the way's own left and up), then straight: the blades push in turn to
+free a cuboid still held (the operator, 2026-12-28). Pick up (`slices.check`,
 `Rig.pick_up`, only from where Drag out left it) aspirates at its own volume and
 flow (5 µl, 10 µl/s, not Manual pick's), rises slowly out of the liquid, then to
 the travel height, and compares the microscope's picture taken before the cut
@@ -1011,8 +1014,9 @@ once where the microscope stands, with no tool on (`Rig.measure_axis`: the
 nozzle's round hole, `axis_*`, of the map's device and resolution or not used);
 the corner is then c - b (c the axis pose less A times its pixel, b the map's
 offset). The needle's mouth is measured after each Calibrate (`Rig.measure_needle`:
-the tool down `NEEDLE_ABOVE_BLADE_MM` into the map's plane, focused, the tool
-back), against that map only (`needle_map_at`): a 21G mouth leaves a 0.4 mm cuboid
+looked for where the tool stands, else `NEEDLE_ABOVE_BLADE_MM` lower, focused
+about where found, the tool back; `tool.find_round` tries darker levels in turn,
+the mouth parted from the needle's dark side), against that map only (`needle_map_at`): a 21G mouth leaves a 0.4 mm cuboid
 0.06 mm. The needle and the typed holder (the printed pentagon, bigger than the
 picture, its middle and radius) are kept in the L's own axes (x along the across
 blade, y square to it toward the up blade), which a remount does not change; a

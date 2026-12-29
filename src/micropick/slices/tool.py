@@ -53,8 +53,12 @@ NOZZLE_HOLE_MM = (0.3, 3.0)
 # The needle moved this much in the L's axes since last time: said.
 NEEDLE_CHANGE_MM = 0.05
 
-_DARK_FRACTION = 0.08          # of the picture's bright: what counts as dark
-_MIN_DARK = 8
+# Of the picture's bright: what counts as dark, the first that finds one.
+# Darker ones part the mouth from the needle's side, only a little lighter
+# and joined to it but by the rim's thin light (the bench, 2026-12-28: at
+# 0.08 one blob ran from the mouth to the picture's edge).
+_DARK_FRACTIONS = (0.08, 0.06, 0.04, 0.02)
+_MIN_DARK = 3
 _MIN_ROUNDNESS = 0.4           # short axis over long
 _MIN_FILL = 0.9                # of its ellipse
 _MIN_SOLIDITY = 0.9
@@ -77,7 +81,23 @@ def find_round(frame: np.ndarray, mm_per_px: float, diameter_mm,
     gray = frame if frame.ndim == 2 else cv2.cvtColor(frame,
                                                       cv2.COLOR_BGR2GRAY)
     gray = cv2.GaussianBlur(gray, (5, 5), 0)
-    dark = max(_MIN_DARK, _DARK_FRACTION * float(np.percentile(gray, 95)))
+    bright = float(np.percentile(gray, 95))
+    for fraction in _DARK_FRACTIONS:
+        found = _rounds(gray, max(_MIN_DARK, fraction * bright), mm_per_px,
+                        diameter_mm)
+        if found:
+            break
+    else:
+        return None
+    height, width = gray.shape
+    toward = np.asarray(near if near is not None else (width / 2, height / 2),
+                        dtype=float)
+    return min(found, key=lambda r: float(np.hypot(*(np.asarray(r.center)
+                                                     - toward))))
+
+
+def _rounds(gray, dark: float, mm_per_px: float, diameter_mm) -> list:
+    """The dark, round, whole blobs under `dark` of `diameter_mm`."""
     mask = (gray < dark).astype(np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL,
@@ -106,12 +126,7 @@ def find_round(frame: np.ndarray, mm_per_px: float, diameter_mm,
             continue
         found.append(Round((float(cx), float(cy)), float(diameter),
                            float(roundness)))
-    if not found:
-        return None
-    toward = np.asarray(near if near is not None else (width / 2, height / 2),
-                        dtype=float)
-    return min(found, key=lambda r: float(np.hypot(*(np.asarray(r.center)
-                                                     - toward))))
+    return found
 
 
 def find_mouth(frame, mm_per_px: float, near=None) -> Round | None:

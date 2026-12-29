@@ -1444,6 +1444,8 @@ class SliceWindow(QMainWindow):
         ("drag_speed_mm_s", "Drag speed, mm/s", (0.05, 5.0), 2),
         ("suction_reach_mm", "Suction reach, mm", (0.0, 5.0), 2),
         ("blade_mm", "Blade length, mm", (0.0, 10.0), 2),
+        ("drag_zigzag_mm", "Left and up in turn for, mm", (0.0, 2.0), 2),
+        ("drag_zigzag_step_mm", "Each turn, mm", (0.01, 0.5), 2),
         ("pick_volume_ul", "Pick-up volume, µl", (0.1, 50.0), 1),
         ("pick_flow_ul_s", "Pick-up flow, µl/s", (0.1, 300.0), 1),
         ("pick_rise_mm", "Rise slowly to, mm over", (0.0, 20.0), 1),
@@ -3410,13 +3412,18 @@ class SliceWindow(QMainWindow):
             self.refuse(found)
             return
         start = np.array(found.start)
-        shift = (pixel_map.robot(*(start + found.shift))
-                 - pixel_map.robot(*start))
         x, y, _z = self.rig.cut_at
+
+        def robot(step):
+            moved = (pixel_map.robot(*(start + np.asarray(step)))
+                     - pixel_map.robot(*start))
+            return (x + float(moved[0]), y + float(moved[1]))
+
         self._drag_shift_px = tuple(float(v) for v in found.shift)
         self._run(self.rig.drag_out, f"dragging {self._cut_cell}", run=True,
                   then=lambda _result: self._advance("drag"),
-                  xy=(x + float(shift[0]), y + float(shift[1])))
+                  xy=robot(found.shift),
+                  via=tuple(robot(step) for step in found.path[:-1]))
 
     def _pick_refusal(self) -> str:
         if self.rig.dragged_to is None:

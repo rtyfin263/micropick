@@ -165,3 +165,18 @@ def test_blades_off_square_are_said(rig):
     at(rig, START)
     said = rig.calibrate(camera, DEVICE, 0.5, cancel=stop).said
     assert said.endswith("from square: check the holder.")
+
+
+def test_the_mouth_is_parted_from_the_needles_dark_side():
+    # The bench (2026-12-28): the needle's side, nearly as dark as its mouth
+    # and running to the picture's edge, joined to the mouth but by the
+    # rim's thin light. At the first darkness they were one blob, cut by
+    # the edge, and no mouth was found.
+    frame = np.full((1200, 1600), 190, np.uint8)
+    cv2.line(frame, (200, 0), (560, 400), 13, 160)       # the needle's side
+    cv2.circle(frame, (580, 420), 112, 45, -1)           # the rim's light
+    cv2.circle(frame, (580, 420), 100, 0, -1)            # the mouth
+    mouth = tool.find_mouth(frame, 0.0039)
+    assert mouth is not None
+    assert np.hypot(mouth.center[0] - 580, mouth.center[1] - 420) < 3
+    assert 0.7 < mouth.diameter_mm < 0.85

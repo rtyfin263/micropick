@@ -105,3 +105,41 @@ def test_a_drag_starts_where_the_cut_left_the_tool(rig):
     assert rig.cut_at is None
     with pytest.raises(SliceRefused, match="Cut first"):
         rig.drag_out((x - 1.5, y - 1.0))
+
+
+def test_the_way_starts_left_and_up_in_turn_then_goes_straight():
+    # The operator (2026-12-28): pushed one way only a cuboid still held
+    # was feared to be pulled out of shape; the blades push in turn first.
+    left, up = (-1.0, 0.0), (0.0, -1.0)
+    path = drag.zigzag((-100.0, -60.0), left, up, 10.0, 50.0)
+    steps = np.diff([(0.0, 0.0), *path], axis=0)
+    assert [tuple(s) for s in steps[:5]] == [(-10, 0), (0, -10), (-10, 0),
+                                             (0, -10), (-10, 0)]
+    assert path[-1] == (-100.0, -60.0)
+    assert len(path) == 6                       # the staircase, then straight
+
+
+def test_the_staircase_takes_no_more_of_a_way_than_the_drag_has():
+    left, up = (-1.0, 0.0), (0.0, -1.0)
+    path = drag.zigzag((-30.0, -5.0), left, up, 10.0, 100.0)
+    assert all(-30.0 - 1e-9 <= x <= 0 and -5.0 - 1e-9 <= y <= 0
+               for x, y in path)
+    assert path[-1] == (-30.0, -5.0)
+    assert drag.zigzag((-30.0, -5.0), left, up, 10.0, 0.0) == [(-30.0, -5.0)]
+
+
+def test_a_chosen_drag_carries_its_staircase():
+    found = choose(cell(5, 5), [], zigzag_mm=0.04, zigzag_step_mm=0.01)
+    assert found.path[-1] == found.shift
+    assert len(found.path) > 2
+
+
+def test_the_rig_goes_through_the_staircase(rig):
+    rig.cut_free((100.0, 120.0), cancel=threading.Event())
+    x, y, z = rig.cut_at
+    via = ((x - 0.05, y), (x - 0.05, y - 0.05))
+    before = len(rig.api.calls)
+    reached = rig.drag_out((x - 0.5, y - 0.5), via=via)
+    moves = [c for c in rig.api.calls[before:] if c[0] == "move_with_speed"]
+    assert len(moves) == 3
+    assert reached.pose == pytest.approx((x - 0.5, y - 0.5, z), abs=0.01)

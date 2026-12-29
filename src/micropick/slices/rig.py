@@ -976,12 +976,15 @@ class Rig:
         return drag.Settings(max_mm=state.drag_max_mm,
                              reach_mm=state.suction_reach_mm,
                              speed_mm_s=state.drag_speed_mm_s,
-                             blade_mm=state.blade_mm)
+                             blade_mm=state.blade_mm,
+                             zigzag_mm=state.drag_zigzag_mm,
+                             zigzag_step_mm=state.drag_zigzag_step_mm)
 
-    def drag_out(self, xy) -> Reached:
-        """The tool straight across to `xy` at its height, at the drag's
-        speed: the cuboid cut last pushed out by the blades (`drag`). Only
-        from where Cut left the tool. **Moves the tool across.**"""
+    def drag_out(self, xy, via=()) -> Reached:
+        """The tool across to `xy` at its height, through the points `via`
+        (`drag.zigzag`'s staircase), at the drag's speed: the cuboid cut
+        last pushed out by the blades (`drag`). Only from where Cut left the
+        tool. **Moves the tool across.**"""
         at = self.cut_at
         pose = self.pose()
         if at is None or max(abs(a - b) for a, b in zip(at, pose)) \
@@ -991,11 +994,21 @@ class Rig:
         way = float(np.hypot(xy[0] - pose[0], xy[1] - pose[1]))
         if way > settings.max_mm + CUT_AT_TOL_MM:
             raise SliceRefused(f"A drag is {settings.max_mm:g} mm at most.")
-        self._checked((*xy, pose[2]))
-        reached = move_to(self.api, (float(xy[0]), float(xy[1]),
-                                     float(pose[2])),
-                          min_z_height=1.0, force_direct=True,
-                          speed=settings.speed_mm_s)
+        points = [*via, xy]
+        for point in points:
+            if float(np.hypot(point[0] - pose[0], point[1] - pose[1])) \
+                    > settings.max_mm + CUT_AT_TOL_MM:
+                raise SliceRefused(f"A drag is {settings.max_mm:g} mm at "
+                                   f"most.")
+            self._checked((*point, pose[2]))
+        for point in points:
+            reached = move_to(self.api, (float(point[0]), float(point[1]),
+                                         float(pose[2])),
+                              min_z_height=1.0, force_direct=True,
+                              speed=settings.speed_mm_s)
+        if via:
+            log.info("drag: %d steps left and up in turn, then straight",
+                     len(via))
         self.cut_at = None
         self.dragged_to = tuple(float(v) for v in reached)
         return Reached(self.dragged_to, f"Dragged {way:.2f} mm.")
@@ -1481,18 +1494,25 @@ class Rig:
             why = corner_module.corner_refusal(frame)
             log.error("calibrate: blade lost at %s, robot (%.3f, %.3f): %s",
                       where, reached[0], reached[1], why or "found again")
-            if self.mock or frame is None:
-                return
+            self._save_picture(frame, f"blade-lost-{where.replace(' ', '')}")
+        except Exception as exc:                     # noqa: BLE001
+            log.warning("calibrate: why the blade was lost: %s", exc)
+
+    def _save_picture(self, frame, tag: str) -> None:
+        """`frame` beside the log, named by `tag` and the time, for a
+        measurement that did not find what it looked for. Not in the mock."""
+        if self.mock or frame is None:
+            return
+        try:
             import cv2
 
             from .. import paths
-            name = (f"blade-lost-{datetime.now():%Y%m%d-%H%M%S}-"
-                    f"{where.replace(' ', '')}.png")
-            target = paths.logs_dir() / name
+            target = (paths.logs_dir()
+                      / f"{tag}-{datetime.now():%Y%m%d-%H%M%S}.png")
             cv2.imwrite(str(target), frame)
-            log.error("calibrate: the picture is %s", target)
+            log.error("the picture is %s", target)
         except Exception as exc:                     # noqa: BLE001
-            log.warning("calibrate: why the blade was lost: %s", exc)
+            log.warning("the picture was not saved: %s", exc)
 
     def focus(self, camera, *, cancel: threading.Event) -> Reached:
         """The tool to the height where the blade is sharpest: down through
@@ -1616,20 +1636,42 @@ class Rig:
         state = self.state
         if state.blade_across_px is None:
             raise CalibrationRefused("Calibrate first.")
-        frame = self._frame_at(camera, 0.0)
-        mouth = tool.find_mouth(frame, pixel_map.mm_per_px)
-        if mouth is None:
-            raise CalibrationRefused("The needle's mouth is not in the "
-                                     "picture.")
-        problem = limits.off_middle(mouth.center, camera.resolution, "needle")
-        if problem:
-            raise limits.NeedsHand(problem)
         start = np.array(self.pose())
+        # Looked for where the tool stands, the blade in focus, and only
+        # then NEEDLE_ABOVE_BLADE_MM lower; the focus looked for about the
+        # height it was found at. On the bench the mouth was sharp enough
+        # at the blade's height (2026-12-28), how far up it is not known.
+        lowered = float(start[2]) - tool.NEEDLE_ABOVE_BLADE_MM
         try:
+            around = float(start[2])
+            frame = self._frame_at(camera, 0.0)
+            mouth = tool.find_mouth(frame, pixel_map.mm_per_px)
+            if mouth is None:
+                self._save_picture(frame, "needle-lost-at-blade")
+                problem = (limits.too_far(start, (*start[:2], lowered))
+                           or self.motion.refused((*start[:2], lowered)))
+                if problem:
+                    raise CalibrationRefused(problem)
+                self._to_height(lowered)
+                around = lowered
+                frame = self._frame_at(camera, FOCUS_SETTLE_S)
+                mouth = tool.find_mouth(frame, pixel_map.mm_per_px)
+            if mouth is None:
+                log.error("needle: no mouth found at Z %.2f nor %.2f",
+                          start[2], lowered)
+                self._save_picture(frame, "needle-lost-lower")
+                raise CalibrationRefused(
+                    "The needle's mouth is not in the picture. The tool is "
+                    "back.")
+            log.info("needle: mouth at (%.0f, %.0f), %.2f mm, at Z %.2f",
+                     *mouth.center, mouth.diameter_mm, around)
+            problem = limits.off_middle(mouth.center, camera.resolution,
+                                        "needle")
+            if problem:
+                raise limits.NeedsHand(problem)
             _best, reached = self._sweep(
                 camera, lambda frame: focus.sharpness(frame, mouth.center),
-                float(start[2]) - tool.NEEDLE_ABOVE_BLADE_MM, start,
-                "needle", cancel)
+                around, start, "needle", cancel)
             seen = tool.find_mouth(self._frame_at(camera, FOCUS_SETTLE_S),
                                    pixel_map.mm_per_px, near=mouth.center)
             if seen is None:
