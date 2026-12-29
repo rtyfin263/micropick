@@ -794,7 +794,7 @@ class SliceWindow(QMainWindow):
             self._show_step(STEPS[index])
 
     def _go_on(self, states) -> None:
-        """Slice done: water in the dish, then Plate. Plate done: Picking.
+        """Plate done: Slice. Slice done: water in the dish, then Picking.
         Only as it becomes done on its own page."""
         for step, after in (("plate", "slice"), ("slice", "picking")):
             was = self._was_done.get(step)
@@ -1379,12 +1379,12 @@ class SliceWindow(QMainWindow):
         return box
 
     def _plate_card(self) -> QWidget:
-        """The plate's stage: water first, then the corners and a well."""
+        """The plate's stage: the corners, then a well."""
         box = card(self)
         column = box.layout()
         column.addWidget(heading("Plate", 3, box))
-        line = muted_label("Water in the dish first. Center the plate's "
-                           "corner wells, then try a well.", box)
+        line = muted_label("Center the plate's corner wells, then try a "
+                           "well.", box)
         line.setWordWrap(True)
         column.addWidget(line)
         row = QHBoxLayout()
@@ -1605,7 +1605,6 @@ class SliceWindow(QMainWindow):
         row.addWidget(self.dish_overview_switch)
         self.dish_opacity, self.dish_opacity_label = self._opacity_row(box,
                                                                        row)
-        row.addStretch(1)
         inner.addLayout(row)
         row = QHBoxLayout()
         self.finish_move = primary_button("Finish moving", box)
@@ -1627,13 +1626,13 @@ class SliceWindow(QMainWindow):
         slider = QSlider(Qt.Orientation.Horizontal, box)
         slider.setRange(0, 100)
         slider.setValue(OVERVIEW_OPACITY)
-        slider.setFixedWidth(120)
+        slider.setMinimumWidth(240)
         slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         slider.setToolTip(
             "The overview over the live upper picture, in percent.")
         slider.valueChanged.connect(self._opacity_changed)
         label = QLabel(f"{OVERVIEW_OPACITY}%", box)
-        row.addWidget(slider)
+        row.addWidget(slider, 1)
         row.addWidget(label)
         self._opacity_sliders = [*getattr(self, "_opacity_sliders", ()),
                                  (slider, label)]
@@ -1697,7 +1696,6 @@ class SliceWindow(QMainWindow):
         self.slice_line.setWordWrap(True)
         reserve(self.slice_line)
         column.addWidget(self.slice_line)
-        row = QHBoxLayout()
         self.take_overview = secondary_button("Take first overview", box)
         self.take_overview.setToolTip(
             "The upper camera's picture of the dish, before water: what the "
@@ -1717,16 +1715,13 @@ class SliceWindow(QMainWindow):
         for button in (self.take_overview, self.retake_overview,
                        self.match_button):
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            row.addWidget(button)
-        row.addStretch(1)
-        column.addLayout(row)
+            column.addWidget(button)
         row = QHBoxLayout()
         self.overview_switch = Switch("Show overview", parent=box)
         self.overview_switch.toggled.connect(self._overview_toggled)
         row.addWidget(self.overview_switch)
         self.overview_opacity, self.opacity_label = self._opacity_row(box,
                                                                       row)
-        row.addStretch(1)
         self.new_slice_button = secondary_button("New slice", box)
         self.new_slice_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.new_slice_button.clicked.connect(self._new_slice)
