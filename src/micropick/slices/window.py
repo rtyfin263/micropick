@@ -232,6 +232,11 @@ def lattice_of(held: SliceOverview) -> Lattice | None:
                    row_step=tuple(row_step))
 
 
+# The order the surfaces are touched in, left to right on the Surface card:
+# the lower camera first, then the microscope (the operator, 2026-12-28).
+SURFACE_ORDER = (slice_deck.LOWER_CAMERA, slice_deck.MICROSCOPE)
+
+
 def next_name(name: str, today: datetime | None = None) -> str:
     """"S12" -> "S13": the number at its end one more, else "-2" added; a
     date at its start ("20261228_T1_S1") made today's."""
@@ -469,7 +474,7 @@ class SliceWindow(QMainWindow):
         self._target: tuple | None = None
         # The surface measured on Heights, and the stage lowering the tool
         # (`surface.STAGES`), None until it is over the surface.
-        self._surface_device = slice_deck.MICROSCOPE
+        self._surface_device = SURFACE_ORDER[0]
         self._stage: int | None = None
         # The well Go to the well reached: (slot, well, x, y), so that a
         # Dispense there fills it.
@@ -901,7 +906,7 @@ class SliceWindow(QMainWindow):
         rows = [("Platform, mm", self.platform_height)] + [
             (f"{slice_deck.NAMES[device]} surface, mm",
              self.surface_fields[device])
-            for device in (slice_deck.LOWER_CAMERA, slice_deck.MICROSCOPE)]
+            for device in SURFACE_ORDER]
         for row, (text, field) in enumerate(rows):
             grid.addWidget(QLabel(text, box), row, 0)
             grid.addWidget(field, row, 2)
@@ -926,7 +931,7 @@ class SliceWindow(QMainWindow):
         group = QButtonGroup(box)
         group.setExclusive(True)
         self.surface_buttons = {}
-        for device in slice_deck.DEVICES:
+        for device in SURFACE_ORDER:
             button = secondary_button(slice_deck.NAMES[device], box)
             button.setCheckable(True)
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -970,7 +975,7 @@ class SliceWindow(QMainWindow):
         self._refresh()
 
     def _placed_surfaces(self) -> list[str]:
-        return [device for device in slice_deck.DEVICES
+        return [device for device in SURFACE_ORDER
                 if slice_deck.slot_of(self.state, device) is not None]
 
     def _to_surface(self) -> None:
