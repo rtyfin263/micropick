@@ -1083,7 +1083,8 @@ name is the slice's own (`Lattice`): R0C0 the cell the dish's middle lies in at
 the first overview, rows down and columns right, so a slice of any size and
 every move of its dish name a cuboid the same way, and `Lattice.center_mm`
 puts it in mm from that middle, along the cuts. The slice's name and the slices
-before and after it (Overview card; New slice: the next name, this one before)
+before and after it (Overview card, "20261228_T1_S1": date, tumor, slice; New slice: the
+next name, dated today, this one before)
 are kept in its overview, for the slices to be laid onto each other later. A page of cards beside the picture for
 each step, the `Footer` under it: a step's done mark and first unmet
 need come from the facts each time (`steps.state`), never a visit, so a run of the
@@ -1093,7 +1094,9 @@ and its cards disabled; Next only while the step is done (or optional). Picking
 is never done. Heights is optional (`steps.OPTIONAL`: Next never gray, never
 opened on), done when every device on the deck has its surface touched
 (`slices.surface`, the Surface card: the tool over it - the picture's middle
-through the map over the microscope, else the slot's center - 10 mm over the Z
+through the map over the microscope, over the lower camera
+`lower_camera_xy_mm` in its slot (the bench's lens is off center), else the
+slot's center - 10 mm over the Z
 stored, then Coarse, Finer, Finest, each setting the jog pad's step (1, 0.5,
 0.1 mm, the status plate's STEP) which the pad changes, the card's Up, Down and
 It touches going by the pad's step, Save surface the Z then, the tool raised; over 3 mm from the one stored
@@ -1204,7 +1207,9 @@ on throughout: Move dish first raises it straight up out of the dish
 (`Rig.clear_of_dish`, slowly first) and takes the picture before once it is up,
 and the overview position is saved and gone to only while the robot knows the
 tool is on and with its end at `Rig.overview_floor` or above (the microscope's
-surface, `dish_height_mm` typed on the Overview card, `DISH_CLEARANCE_MM`).
+surface, `dish_height_mm` typed on the Overview card, `DISH_CLEARANCE_MM`)
+while the tool is over the dish (`Rig.over_the_dish`): the upper camera over
+it leaves the tool beside it, under the jog envelope's floors only.
 Names may be 0 or less, before the first R1C1.
 
 Light over the picture switches the rail lights, as the main program's: no lease,

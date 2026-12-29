@@ -18,7 +18,9 @@ The moves made by the program (a cut, the wash) go by their own heights. With a 
 tool's end, so the step needs the tool on.
 
 Over the microscope the tool goes where the map puts the picture's middle, so
-the touch is seen; elsewhere, or without a map, over its slot's center. A Z
+the touch is seen; over the lower camera the pose stored for it, its lens
+being off its slot's center; elsewhere, or without a map, over its slot's
+center. A Z
 more than `BIG_CHANGE_MM` from the one stored is asked about first: it is more
 often the tool resting on something else. No Qt and no robot here.
 """
@@ -87,14 +89,22 @@ def big_change(state, device: str, z: float) -> bool:
 def over(state, device: str, pixel_map=None, size=None
          ) -> tuple[float, float]:
     """Where the tool goes over `device`'s surface: the picture's middle
-    through the microscope's map, else its slot's center."""
+    through the microscope's map; over the lower camera the pose stored
+    (`lower_camera_xy_mm`) while it lies in its slot; else the slot's
+    center."""
     if device == deck.MICROSCOPE and pixel_map is not None and size:
         return tuple(float(v) for v in pixel_map.robot(size[0] / 2,
                                                        size[1] / 2))
     slot = deck.slot_of(state, device)
     if slot is None:
         raise ValueError(f"the {deck.NAMES[device].lower()} is on no slot")
-    return tuple(float(v) for v in slot_center(slot))
+    cx, cy = slot_center(slot)
+    stored = getattr(state, "lower_camera_xy_mm", None)
+    if device == deck.LOWER_CAMERA and stored is not None:
+        x, y = (float(v) for v in stored)
+        if abs(x - cx) <= SLOT_WIDTH / 2 and abs(y - cy) <= SLOT_HEIGHT / 2:
+            return x, y
+    return float(cx), float(cy)
 
 
 def ago(when: datetime) -> str:

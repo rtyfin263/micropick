@@ -122,8 +122,19 @@ def test_over_the_microscope_is_the_pictures_middle():
     assert surface.over(state_, "microscope", pixel_map, (1600, 1200)) == (
         pytest.approx(293.2), pytest.approx(137.6))
     assert surface.over(state_, "microscope") == slot_center(8)
+    # the bench's lower camera pose lies in slot 9, not in slot 2
     assert surface.over(state_, "lower_camera", pixel_map,
                         (1600, 1200)) == slot_center(2)
+
+
+def test_over_the_lower_camera_is_the_pose_stored_in_its_slot():
+    from micropick.core.deck import slot_center
+    from micropick.slices import surface
+
+    state_ = SliceState(deck={}, microscope_slot=8, lower_camera_slot=9)
+    assert surface.over(state_, "lower_camera") == (295.88, 227.74)
+    state_.lower_camera_xy_mm = None
+    assert surface.over(state_, "lower_camera") == slot_center(9)
 
 
 def test_a_surface_touched_is_saved_and_a_typed_one_forgets_it(

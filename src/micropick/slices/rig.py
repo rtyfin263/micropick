@@ -35,7 +35,7 @@ from ..hardware.protocols import (
 from ..hardware.robot_lease import RobotLease
 from ..workflows import manual as moves
 from ..workflows.jog import JogController, Reached
-from ..workflows.motion import Motion
+from ..workflows.motion import Motion, refusal
 from . import (
     approach,
     calibration,
@@ -1226,12 +1226,42 @@ class Rig:
         return (self.state.microscope_surface_mm + self.state.dish_height_mm
                 + DISH_CLEARANCE_MM)
 
-    def overview_refusal(self, z: float) -> str:
-        """Why the tool is not to stand at `z` over the dish, or "". The
-        robot must know the tool is on: else its Z is the nozzle's, the
-        tool hanging under it."""
+    def dish_center(self) -> tuple[float, float] | None:
+        """Where the dish lies: the microscope's picture's middle through
+        the map, else its slot's center; None with no microscope placed."""
+        state = self.state
+        if state.microscope_slot is None:
+            return None
+        size = state.map_resolution
+        pixel_map = (self.pixel_map(state.map_device, size) if size
+                     else None)
+        return surface.over(state, deck.MICROSCOPE, pixel_map, size)
+
+    def over_the_dish(self, xy) -> bool:
+        """Whether the tool at `xy` is over the dish or within
+        `DISH_CLEARANCE_MM` of its wall. The upper camera over the dish
+        leaves the tool beside it, where it may stand lower (the bench,
+        2026-12-28)."""
+        center = self.dish_center()
+        if center is None:
+            return True
+        reach = self.state.dish_diameter_mm / 2 + DISH_CLEARANCE_MM
+        return math.dist(tuple(xy)[:2], center) <= reach
+
+    def overview_refusal(self, z: float, xy=None) -> str:
+        """Why the tool is not to stand at `z` (at `xy`, when given) at the
+        overview position, or "". The robot must know the tool is on: else
+        its Z is the nozzle's, the tool hanging under it. Over the dish its
+        end is kept above the wall; beside it the jog envelope's floors
+        hold, as for a jog step."""
         if self.tip.attached is not True:
             return "Tell the robot the tool is on first (Manual tip on)."
+        if xy is not None:
+            beside = refusal(self.jog_limits(), (*tuple(xy)[:2], z))
+            if beside:
+                return f"Not reachable: {beside}."
+            if not self.over_the_dish(xy):
+                return ""
         floor = self.overview_floor()
         if z < floor - 1e-6:
             return (f"Too low over the dish: Z {z:.1f} is under {floor:.1f}, "
@@ -1249,7 +1279,7 @@ class Rig:
         (`overview`): the pose now, the tool clear of the dish. A new pose
         loses the match."""
         pose = tuple(float(v) for v in self.pose())
-        problem = self.overview_refusal(pose[2])
+        problem = self.overview_refusal(pose[2], pose[:2])
         if problem:
             raise SliceRefused(problem)
         old = self.state.overview_pose
@@ -1263,7 +1293,7 @@ class Rig:
         pose = self.state.overview_pose
         if pose is None:
             raise SliceRefused("Save the overview position first.")
-        problem = self.overview_refusal(pose[2])
+        problem = self.overview_refusal(pose[2], pose[:2])
         if problem:
             raise SliceRefused(problem)
         self._checked(pose)

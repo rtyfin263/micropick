@@ -12,7 +12,7 @@ import logging
 from datetime import datetime
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from ..config.app_settings import settings_path
 from .manual_tip import DEFAULT_LENGTH_MM, DEFAULT_OVERLAP_MM
@@ -90,6 +90,11 @@ class SliceOverview(BaseModel):
     skipped: list[str] = Field(default_factory=list)
 
 
+def default_slice_name(today: datetime | None = None) -> str:
+    """Today's date, the first tumor and its first slice: "20261228_T1_S1"."""
+    return f"{(today or datetime.now()):%Y%m%d}_T1_S1"
+
+
 class SliceState(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -157,6 +162,10 @@ class SliceState(BaseModel):
     # it is as typed.
     microscope_surface_at: datetime | None = None
     lower_camera_surface_at: datetime | None = None
+    # Where the tool goes over the lower camera's surface (`surface.over`):
+    # the bench's lens is off its slot's center (2026-12-28). Used only
+    # while it lies in the lower camera's slot.
+    lower_camera_xy_mm: tuple[float, float] | None = (295.88, 227.74)
     # What a new robot session is loaded with: slot -> load name. No tip
     # rack: the tip is put on by hand (`manual_tip`).
     deck: dict[str, str] = Field(default_factory=lambda: {
@@ -188,9 +197,16 @@ class SliceState(BaseModel):
     slice_overview: SliceOverview | None = None
     # The slice under the microscope as typed, and the slices before and
     # after it in the stack; kept into its overview when that is taken.
-    slice_name: str = "S1"
+    # The name: date_tumor_slice, "20261228_T1_S1" (the operator,
+    # 2026-12-28); the old default "S1" read as the new one.
+    slice_name: str = Field(default_factory=lambda: default_slice_name())
     slice_before: str = ""
     slice_after: str = ""
+
+    @field_validator("slice_name")
+    @classmethod
+    def _old_default(cls, value: str) -> str:
+        return default_slice_name() if value == "S1" else value
 
     # Cutting a cuboid free (`cut`): the slice's thickness, a layer, the
     # cross worked in at each, the press under the membrane, the speed and

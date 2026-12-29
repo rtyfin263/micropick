@@ -75,7 +75,7 @@ from .overview import (OVERLAP_SEARCH_MM, TURNED_DEG, UNSURE_CELLS,
                        Registration, find_dish, grid_turn, match_overlap,
                        micro_shift, pick_area, register, upper_shift)
 from .rig import OVERVIEW_AT_MM
-from .store import OverviewMatch, SliceOverview
+from .store import OverviewMatch, SliceOverview, default_slice_name
 from .limits import NeedsHand
 from . import deck as slice_deck
 from .cameras import NAMES, ROLES
@@ -232,12 +232,15 @@ def lattice_of(held: SliceOverview) -> Lattice | None:
                    row_step=tuple(row_step))
 
 
-def next_name(name: str) -> str:
-    """"S12" -> "S13": the number at its end one more, else "-2" added."""
+def next_name(name: str, today: datetime | None = None) -> str:
+    """"S12" -> "S13": the number at its end one more, else "-2" added; a
+    date at its start ("20261228_T1_S1") made today's."""
+    if len(name) > 8 and name[:8].isdigit() and name[8] == "_":
+        name = f"{(today or datetime.now()):%Y%m%d}{name[8:]}"
     head = name.rstrip("0123456789")
     digits = name[len(head):]
     if not digits:
-        return f"{name}-2" if name else "S1"
+        return f"{name}-2" if name else default_slice_name(today)
     return f"{head}{int(digits) + 1:0{len(digits)}d}"
 
 
@@ -3010,7 +3013,8 @@ class SliceWindow(QMainWindow):
         if self.state.overview_pose is None:
             self.refuse("Save the overview position first.")
             return
-        problem = self.rig.overview_refusal(self.state.overview_pose[2])
+        pose = self.state.overview_pose
+        problem = self.rig.overview_refusal(pose[2], pose[:2])
         if problem:
             self.refuse(problem)
             return
@@ -4090,7 +4094,8 @@ class SliceWindow(QMainWindow):
     def _show_overview_card(self, free: bool) -> None:
         state = self.state
         pose = state.overview_pose
-        floor = f"tool's end from Z {self.rig.overview_floor():.1f}"
+        floor = (f"over the dish, tool's end from Z "
+                 f"{self.rig.overview_floor():.1f}")
         self.overview_pose_line.setText(
             f"Overview position: not saved · {floor}" if pose is None else
             "Overview position: X {:.2f}  Y {:.2f}  Z {:.2f}".format(*pose)

@@ -937,6 +937,8 @@ def test_the_mock_slice_is_overviewed_matched_and_numbered(app, connected):
 def test_the_overview_position_keeps_the_tool_over_the_dish(app, connected):
     """The tool stays on: the robot is told so, and its end is kept above
     the dish's top at the overview position."""
+    from micropick.slices import surface
+
     window = connected
     rig = window.rig
     _until(app, lambda: window._pose is not None)
@@ -947,8 +949,19 @@ def test_the_overview_position_keeps_the_tool_over_the_dish(app, connected):
                                   + window.state.dish_height_mm + 5.0)
     assert rig.overview_refusal(floor + 0.1) == ""
     assert "Too low over the dish" in rig.overview_refusal(floor - 1.0)
-    x, y, _ = window._pose
-    window.state.overview_pose = (x, y, floor - 1.0)
+    # beside the dish, where the upper camera over it leaves the tool, the
+    # tool may stand lower
+    assert rig.overview_refusal(floor - 1.0, (0.0, 0.0)) != ""
+    window.state.microscope_slot = 8
+    cx, cy = rig.dish_center()
+    reach = window.state.dish_diameter_mm / 2 + 5.0
+    assert "Too low" in rig.overview_refusal(floor - 1.0, (cx, cy))
+    assert rig.overview_refusal(floor - 20.0, (cx + reach + 1.0, cy)) == ""
+    # never under the microscope's floor, a jog step's
+    under = surface.floor(window.state, "microscope") - 0.5
+    assert "Not reachable" in rig.overview_refusal(under,
+                                                   (cx + reach + 1.0, cy))
+    window.state.overview_pose = (cx, cy, floor - 1.0)
     from micropick.slices.rig import SliceRefused
     with pytest.raises(SliceRefused, match="Too low"):
         rig.to_overview_pose()
@@ -957,11 +970,16 @@ def test_the_overview_position_keeps_the_tool_over_the_dish(app, connected):
 def test_a_slice_is_named_with_the_slices_before_and_after(app, connected,
                                                            monkeypatch):
     from micropick.slices import window as window_module
+    from datetime import datetime
+
     from micropick.slices.window import next_name
 
     assert next_name("S12") == "S13"
     assert next_name("rat3_s009") == "rat3_s010"
     assert next_name("left") == "left-2"
+    day = datetime(2026, 12, 29)
+    assert next_name("20261228_T1_S1", day) == "20261229_T1_S2"
+    assert next_name("", day) == "20261229_T1_S1"
     window = connected
     window.slice_fields["slice_name"].setText("S7")
     window.slice_fields["slice_before"].setText("S6")
