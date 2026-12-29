@@ -1425,7 +1425,6 @@ class SliceWindow(QMainWindow):
         self.place_line = muted_label("", box)
         self.place_line.setWordWrap(True)
         column.addWidget(self.place_line)
-        row = QHBoxLayout()
         self.find_here = secondary_button("Find grid", box)
         self.find_here.clicked.connect(self._find_grid)
         self.skip_button = secondary_button("Skip", box)
@@ -1456,10 +1455,7 @@ class SliceWindow(QMainWindow):
                        self.drag_button, self.pick_button, self.wash_button,
                        self.deposit_button):
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            row.addWidget(button)
-        row.addStretch(1)
-        column.addLayout(row)
-        row = QHBoxLayout()
+            column.addWidget(whole(button))
         self.mode_choice = QComboBox(box)
         self.mode_choice.addItems(MODES)
         self.mode_choice.setToolTip(
@@ -1467,20 +1463,20 @@ class SliceWindow(QMainWindow):
             "one a press. Auto: one after another, cuboid after cuboid.")
         self.mode_choice.currentTextChanged.connect(
             lambda _text: self._refresh())
-        row.addWidget(labeled("Mode", self.mode_choice))
-        self.step_button = primary_button("", box)
+        column.addWidget(labeled("Mode", self.mode_choice))
+        self.step_button = primary_button("Pick up again", box)
         self.step_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.step_button.clicked.connect(self._step_pressed)
-        row.addWidget(self.step_button)
+        # Wide enough for the longest step it names.
+        column.addWidget(whole(self.step_button))
         self.mode_line = muted_label("", box)
         self.mode_line.setWordWrap(True)
         reserve(self.mode_line)
-        row.addWidget(self.mode_line, 1)
+        column.addWidget(self.mode_line)
         self.empty_switch = Switch("Mark empty", parent=box)
         self.empty_switch.setToolTip("A click on a cell counts it as empty, "
                                      "or as a cuboid again.")
-        row.addWidget(self.empty_switch)
-        column.addLayout(row)
+        column.addWidget(whole(self.empty_switch))
         column.addWidget(muted_label("While paused:", box))
         row = QHBoxLayout()
         self.plate_cal_button = secondary_button("Well-plate calibration",
