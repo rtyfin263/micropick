@@ -33,7 +33,7 @@ __all__ = ["APPROACH_MM", "SPACING_TOL_MM", "Fit", "corners", "fit",
 # this much: more is a mistake, not a plate.
 SPACING_TOL_MM = 0.3
 # Tool to A1 / H12 stops this far over the drawing's well top.
-APPROACH_MM = 3.0
+APPROACH_MM = 10.0
 
 
 def corners(definition) -> tuple[str, str]:
