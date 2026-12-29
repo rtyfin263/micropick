@@ -1202,7 +1202,9 @@ camera's X runs against the deck's and the microscope map's with it, so the
 mock's pictures are mirrors and it matches with `mirrored`
 (`mock.OVERVIEW_MIRRORED`), never stored. That set-up (Overview
 card: Save position, Take first overview, before water, Match the microscope) is
-kept apart from moving the dish. The first overview needs no rim (the bench's
+kept apart from moving the dish. Go there before a position is saved goes to the
+calibration's X Y (`Rig.dish_center`) at the travel height, for the camera to be
+brought over the dish by hand. The first overview needs no rim (the bench's
 upper camera does not see all of it): without one the picture's middle stands for
 the dish's (`SliceOverview.rim_seen`), and no rim is drawn. Retake overview takes
 it again over the one there, the dish not moved, the names and match kept. Show

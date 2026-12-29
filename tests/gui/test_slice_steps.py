@@ -974,6 +974,13 @@ def test_the_overview_position_keeps_the_tool_over_the_dish(app, connected):
     from micropick.slices.rig import SliceRefused
     with pytest.raises(SliceRefused, match="Too low"):
         rig.to_overview_pose()
+    # not saved: the calibration's X Y at the top, the camera then brought
+    # over the dish by hand
+    window.state.overview_pose = None
+    reached = rig.to_overview_pose()
+    assert reached.pose[:2] == pytest.approx((cx, cy), abs=0.01)
+    assert reached.pose[2] == pytest.approx(rig.motion.travel_z, abs=0.01)
+    assert reached.said.startswith("At the calibration's X Y, at the top.")
 
 
 def test_a_slice_is_named_with_the_slices_before_and_after(app, connected,

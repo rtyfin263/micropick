@@ -1305,9 +1305,22 @@ class Rig:
         return Reached(pose, "Overview position saved.")
 
     def to_overview_pose(self) -> Reached:
+        """The overview position saved; before one is, its default: the
+        calibration's X and Y (the microscope map's middle, `dish_center`)
+        at the travel height, the top, for the camera to be brought over the
+        dish by hand and the position saved."""
         pose = self.state.overview_pose
         if pose is None:
-            raise SliceRefused("Save the overview position first.")
+            xy = self.dish_center()
+            if xy is None:
+                raise SliceRefused("Put the microscope on the deck first.")
+            if self.tip.attached is not True:
+                raise SliceRefused(
+                    "Tell the robot the tool is on first (Manual tip on).")
+            reached = self.motion.tip_to(tuple(xy), float("inf"))
+            return Reached(tuple(float(v) for v in reached),
+                           "At the calibration's X Y, at the top. Move the "
+                           "camera over the dish, then Save position.")
         problem = self.overview_refusal(pose[2], pose[:2])
         if problem:
             raise SliceRefused(problem)

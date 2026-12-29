@@ -4399,11 +4399,13 @@ class SliceWindow(QMainWindow):
         floor = (f"over the dish, tool's end from Z "
                  f"{self.rig.overview_floor():.1f}")
         self.overview_pose_line.setText(
-            f"Overview position: not saved · {floor}" if pose is None else
+            "Overview position: not saved, Go there goes to the "
+            f"calibration's X Y at the top · {floor}" if pose is None else
             "Overview position: X {:.2f}  Y {:.2f}  Z {:.2f}".format(*pose)
             + f" · {floor}")
         self.overview_save.setEnabled(free)
-        self.overview_go.setEnabled(free and pose is not None)
+        self.overview_go.setEnabled(
+            free and (pose is not None or self.rig.dish_center() is not None))
         match = state.overview_match
         if self._matching is None:
             if match is None:
