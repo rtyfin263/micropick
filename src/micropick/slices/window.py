@@ -102,6 +102,11 @@ FREQUENT = ("opentrons_96_tiprack_300ul", "corning_96_wellplate_360ul_flat",
             "corning_24_wellplate_3.4ml_flat",
             "corning_384_wellplate_112ul_flat", "vwr_96_tiprack_200ul_xl")
 DEFAULT_FOLDER = "slices"
+# The Surface card's button at each stage (`surface.STAGES`): the first
+# lowering only comes close, the next touch, the last is saved.
+TOUCH_WORDS = ("It is close", "It touches", "Save surface")
+# The pages whose footer says a job is running (`_show_busy`).
+BUSY_SHOWN = ("tip",)
 OWN_KEYS = (("B", "Blow out", "_blow_out"),
             ("R", "Return over the aspirate point", "_return"),
             ("G", "Tip go to well", "_go_to_well"),
@@ -503,6 +508,11 @@ class SliceWindow(QMainWindow):
         self.shown = (self.state.shown if self.state.shown in ROLES
                       else "microscope")
         self._worker = None
+        # When the job in hand began, for the footer's running line.
+        self._busy_since: float | None = None
+        self._busy_timer = QTimer(self)
+        self._busy_timer.setInterval(1000)
+        self._busy_timer.timeout.connect(self._show_busy)
         self._opening = None
         self._opening_for: tuple | None = None
         self._looking = None
@@ -864,10 +874,32 @@ class SliceWindow(QMainWindow):
             self._navigation = navigation
             self.footer.set_navigation(back=navigation[0], next=navigation[1],
                                        next_enabled=navigation[2])
+        if self._show_busy():
+            return
         self.footer.set_reason(
             "" if current.done or last
             else current.need or ("" if self.step in OPTIONAL
                                   else current.todo))
+
+    def _show_busy(self) -> bool:
+        """On the Tip page, while a job runs, the footer's left says so and
+        for how long: some of its jobs take a while. True while shown."""
+        worker = self._worker
+        if worker is None or self.step not in BUSY_SHOWN:
+            self._busy_since = None
+            self._busy_timer.stop()
+            if self.footer.tone == "busy":
+                self.footer.clear_status()
+            return False
+        if self._busy_since is None:
+            self._busy_since = time.monotonic()
+            self._busy_timer.start()
+        what = worker.what or "working"
+        seconds = int(time.monotonic() - self._busy_since)
+        self.footer.set_status(
+            "Running", f"{what[:1].upper()}{what[1:]}… {seconds} s",
+            tone="busy")
+        return True
 
     # -- the cards -----------------------------------------------------------
 
@@ -1013,7 +1045,9 @@ class SliceWindow(QMainWindow):
             button.clicked.connect(lambda _on, s=sign: self._surface_step(s))
             steps_row.addWidget(button)
         steps_row.addStretch(1)
-        self.touch_button = primary_button("It touches", box)
+        # Its widest words first, for its width.
+        self.touch_button = primary_button("Save surface", box)
+        whole(self.touch_button)
         self.touch_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.touch_button.clicked.connect(self._touches)
         steps_row.addWidget(self.touch_button)
@@ -1129,8 +1163,9 @@ class SliceWindow(QMainWindow):
             return line, "Move the tool over it first."
         title = surface.STAGES[self._stage][0]
         last = self._stage == len(surface.STAGES) - 1
+        until = "is close" if self._stage == 0 else "touches"
         return line, (f"{self._stage + 1}. {title}. Lower until the tool "
-                      f"touches." +
+                      f"{until}." +
                       (" Then save." if last else ""))
 
     def _show_surface(self, free: bool, tip_on: bool) -> None:
@@ -1150,8 +1185,8 @@ class SliceWindow(QMainWindow):
         lowering = free and tip_on and here and self._stage is not None
         for button in (self.surface_up, self.surface_down, self.touch_button):
             button.setEnabled(lowering)
-        last = self._stage == len(surface.STAGES) - 1
-        self.touch_button.setText("Save surface" if last else "It touches")
+        self.touch_button.setText(TOUCH_WORDS[min(self._stage or 0,
+                                                  len(TOUCH_WORDS) - 1)])
 
     def _tip_card(self) -> QWidget:
         """The tip is put on by hand and then told to the robot

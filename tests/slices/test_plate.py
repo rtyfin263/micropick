@@ -125,3 +125,27 @@ def test_another_plate_in_the_slot_starts_over(rig):
     rig.unload(SLOT)
     rig.load(PLATE, SLOT)
     assert rig.placement(SLOT, definition).next_well == "A1"
+
+
+def test_tool_to_a1_goes_across_at_the_travel_height_then_straight_down(
+        rig, monkeypatch):
+    """The robot's arc with the tool's length goes out of bounds in Z
+    (FailedToPlanMoveError on the bench): over the well at the travel height
+    first, then the robot's move to the well straight down."""
+    definition = rig.definition(PLATE)
+    labware_id = rig.labware[str(SLOT)].labware_id
+    asked = []
+    to_well = rig.api.move_to_well
+
+    def move_to_well(*args, **kwargs):
+        asked.append((tuple(rig.api._pos), kwargs))
+        return to_well(*args, **kwargs)
+
+    monkeypatch.setattr(rig.api, "move_to_well", move_to_well)
+    rig.to_corner(labware_id, definition, 0, (-1.9, 0.7))
+    (pose, kwargs), = asked
+    over = plate.nominal(definition, SLOT, "A1") + (-1.9, 0.7)
+    assert pose[:2] == pytest.approx(tuple(over), abs=0.01)
+    assert pose[2] == pytest.approx(rig.motion.travel_z, abs=0.01)
+    assert kwargs["force_direct"] is True
+    assert kwargs["offset"][2] == pytest.approx(plate.APPROACH_MM + 5.0)

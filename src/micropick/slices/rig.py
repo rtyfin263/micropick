@@ -1315,17 +1315,26 @@ class Rig:
         return Reached(tuple(self._tip_to(pose[:2], pose[2])),
                        "At the overview position.")
 
-    def to_well(self, labware_id: str, well: str, offset) -> Reached:
-        self._to_well_top(labware_id, well, offset)
-        return self._reached(f"Over {well}.")
-
-    def _to_well_top(self, labware_id: str, well: str, offset) -> None:
-        """Over a well by the robot's own path (it knows how tall the
-        labware it crosses is), `approach.FAR_MM` higher, then down the
-        rest slowing (`_down_to`)."""
+    def _to_well_top(self, labware_id: str, definition, well: str,
+                     offset) -> None:
+        """Over a well, `offset` from its top: across at the travel height
+        to over it as the drawing has it, then the robot's own move to the
+        well straight down (it knows the platform under it) to
+        `approach.FAR_MM` higher, then down the rest slowing (`_down_to`).
+        Never the robot's arc: with the tool's length it goes out of
+        bounds in Z (FailedToPlanMoveError, on the bench)."""
+        entry = next((e for e in self.labware.values()
+                      if e.labware_id == labware_id), None)
+        if entry is None:
+            raise SliceRefused("The robot session does not hold this plate. "
+                               "Put it on the deck again.")
         x, y, z = (float(v) for v in offset)
-        self.motion.to_well(labware_id, well, "top",
-                            (x, y, z + approach.FAR_MM))
+        over = plate.nominal(definition, int(entry.slot), well) + (x, y)
+        self.motion.tip_to(tuple(over), float("inf"))
+        require_ok(self.api.move_to_well(
+            labware_id, well, well_location="top",
+            offset=(x, y, z + approach.FAR_MM), force_direct=True,
+            verbose=False), "move to well")
         self._down_to(float(self.pose()[2]) - approach.FAR_MM)
 
     # -- a plate as put down (`plate`) -----------------------------------------
@@ -1354,7 +1363,7 @@ class Rig:
         drawing has it, `plate.APPROACH_MM` over its top, the well offset's
         x and y added: near enough to center by hand."""
         well = plate.corners(definition)[which]
-        self._to_well_top(labware_id, well,
+        self._to_well_top(labware_id, definition, well,
                           (float(offset[0]), float(offset[1]),
                            plate.APPROACH_MM))
         return self._reached(f"Over {well}. Center the holder over it.")

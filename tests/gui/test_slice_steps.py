@@ -343,12 +343,16 @@ def test_a_surface_is_touched_stage_by_stage(app, connected, monkeypatch):
     assert window.rig.pose()[2] == pytest.approx(z - 2.0, abs=0.01)
     window.surface_up.click()
     _until_free(app, window)
+    window._refresh()
+    words = []
     for _ in range(len(surface.STAGES) - 1):
+        words.append(window.touch_button.text())
         window.surface_down.click()
         _until_free(app, window)
         window.touch_button.click()                    # up, and finer
         _until_free(app, window)
         window._refresh()
+    assert words == ["It is close", "It touches"]
     assert window.touch_button.text() == "Save surface"
     assert window.pad.step == pytest.approx(surface.STAGES[-1][1])
     window.surface_down.click()
@@ -1228,3 +1232,24 @@ def test_the_overview_without_a_rim_is_retaken_and_laid_over_the_live(
            and window.role == "microscope", timeout=20.0)
     assert not isinstance(window.view._camera, window_module.Blended)
     window._moving = window._before = None
+
+
+def test_the_tip_page_says_a_job_is_running(app, connected):
+    """Some of the Tip page's jobs take a while: its footer's left says one
+    runs, and for how long, until it ends."""
+    import threading
+
+    window = connected
+    window._show_step("tip")
+    _until_free(app, window)
+    go = threading.Event()
+    assert window._run(lambda: go.wait(10), "finding focus")
+    window._refresh()
+    assert window.footer.tag.isVisibleTo(window)
+    assert window.footer.tag.text() == "RUNNING"
+    assert window.footer.sentence.text().startswith("Finding focus… ")
+    go.set()
+    _until_free(app, window)
+    window._refresh()
+    assert not window.footer.tag.isVisibleTo(window)
+    assert not window._busy_timer.isActive()

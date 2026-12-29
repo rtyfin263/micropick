@@ -1032,7 +1032,8 @@ off for the axis.
 
 A plate is measured at each placement (`slices.plate`, the Well card): Tool to
 A1 (the drawing's corner well, 10 mm over its top, the well offset's X and Y
-added), the holder centered over it by hand just over the rim, A1 centered; the
+added; across at the travel height, then the robot's move to the well straight
+down, never its arc, out of bounds in Z with the tool's length), the holder centered over it by hand just over the rim, A1 centered; the
 same for H12; the two poses give the plate's shift and turn
 (`Rig.mark_corner`, refused when their distance is 0.3 mm from the drawing's,
 the second forgotten), kept per slot (`SliceState.placements`). Tip go to well
@@ -1104,7 +1105,7 @@ through the map over the microscope, over the lower camera
 slot's center - 10 mm over the Z
 stored, then Coarse, Finer, Finest, each setting the jog pad's step (1, 0.5,
 0.1 mm, the status plate's STEP) which the pad changes, the card's Up, Down and
-It touches going by the pad's step, Save surface the Z then, the tool raised; over 3 mm from the one stored
+It touches (It is close at Coarse) going by the pad's step, Save surface the Z then, the tool raised; over 3 mm from the one stored
 asked first; a surface typed on Deck's Heights card is as typed again, its
 `*_surface_at` None). A new step is added to `steps` with its needs. The robot's address is typed on Connect and saved into the main
 program's `settings.json` (`slices.address`, only `robot_host` and `robot_port`):
@@ -1171,6 +1172,8 @@ logged with the robot's reason (`Rig._last_command_error`) and named after
 held every button gray), said as `window.ROBOT_SLOW`; a new robot session first
 stops a current one the robot will not start another over (`Rig._end_active_run`,
 else `RunAlreadyActive`). A job's start, failure and every refusal go into the log.
+On the Tip page, while a job runs, the footer's left says RUNNING, the job
+and its seconds (`window._show_busy`, `BUSY_SHOWN`): some take a while.
 
 The grid a slice was chopped into (`slices.grid`, the Work page's Grid card,
 SLICE_PLAN §6 block 1): the cuboids' size (0.4 or 0.25 mm, or typed) and the

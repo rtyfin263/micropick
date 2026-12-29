@@ -271,7 +271,7 @@ PTFE 膜碎片泡水後是透明的。可能的辨識方式依優先順序為偏
 - **（2026-12-17 完成，未上機）** `slices/surface.py`，Heights 步驟的 Surface 卡片：
   - 選 Microscope 或 Lower camera（只有放在 deck 上的可選），卡片顯示「Slot 8 · Z 64.20 · typed」或「measured today」。
   - **Move the tool over it**：顯微鏡有校正 map 時移到畫面正中間（碰到時看得到），否則移到該格中心；高度是存的表面 Z 上方 10 mm。
-  - 然後 Coarse 1 mm → Finer 0.5 mm → Finest 0.1 mm：每段用 Up / Down 往下，碰到按 It touches（往上一個當下的步距，換下一段），最後一段按 **Save surface**，存目前的 Z，工具直接往上升。跟原本存的差超過 3 mm 會先問。
+  - 然後 Coarse 1 mm → Finer 0.5 mm → Finest 0.1 mm：每段用 Up / Down 往下，Coarse 靠近時按 It is close、Finer 碰到按 It touches（往上一個當下的步距，換下一段），最後一段按 **Save surface**，存目前的 Z，工具直接往上升。跟原本存的差超過 3 mm 會先問。
   - Surface 卡的 Up / Down、It touches 用 Controls 的步距（左上角的 STEP）；每進一段先把 Controls 設成那段的 1、0.5、0.1 mm，可以在 Controls 改。卡上不寫步距。Controls 在這頁維持打開。
   - 存的值會同步到 Deck 頁 Heights 卡片的欄位；在那裡手動改數字，就回到「typed」。
   - 這一步可以跳過：Next 一直可以按，程式開啟時也不會停在這一步。所有放在 deck 上的裝置都量過才打勾。需要工具裝著（沒裝時顯示 Put the tool on first.）。
