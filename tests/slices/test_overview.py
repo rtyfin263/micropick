@@ -163,6 +163,21 @@ def test_the_microscope_is_found_in_the_overview(registered):
     assert np.abs(found.field() - expected).max() < 1.5     # px, 39 µm
 
 
+def test_a_soft_overview_and_a_scale_guessed_off_still_match(dry):
+    """The bench's upper camera is focused for a plate, the slice far nearer:
+    its overview is soft, and the scale it is guessed at is off (2026-12-29).
+    Both pictures blurred alike, the slice's shape still matches."""
+    import cv2
+
+    upper, micro = _pictures(dry)
+    soft = cv2.GaussianBlur(upper, (0, 0), 6.0)
+    found = register(micro, soft, MICRO_MM / UPPER_MM * 0.88,
+                     quarter_turns=(0,))
+    assert found.scale == pytest.approx(MICRO_MM / UPPER_MM, rel=0.02)
+    middle = found.to_upper([(MICRO[0] / 2, MICRO[1] / 2)])[0]
+    assert np.abs(middle - upper_pixel(MICRO_MIDDLE)).max() < 4.0   # px
+
+
 def test_a_mirrored_microscope_is_found_when_said(dry):
     upper, micro = _pictures(dry)
     flipped = np.ascontiguousarray(micro[:, ::-1])

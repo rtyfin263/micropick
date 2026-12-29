@@ -1194,7 +1194,10 @@ the corner found. Drawn over the live picture, as Detect cuboids is.
 The slice is seen whole from above (`slices.overview`, the Work page's Overview
 card): the upper camera at a saved pose over the microscope sees the dish, so the
 microscope's field lies at a fixed place in its picture, matched once on a dry
-slice (`register`: scale, turn and shift on the gradients, no flip by default:
+slice (`register`: scale, turn and shift on the gradients, both pictures
+blurred alike first, `MATCH_BLUR_PX`: the upper camera is focused for a plate and
+its overview of the slice, far nearer, is soft; the scale guessed at the slice's
+height, `UPPER_AT_SLICE_MM_PER_PX`, within `SCALE_RANGE`; its scores logged; no flip by default:
 the view from below is a mirror, and its frames are shown mirrored once more;
 `overview_mirrored` for a microscope with a mirror in it). In `--mock` both
 cameras see one slice drawn in deck millimeters (`mock.MockSlice`): the upper

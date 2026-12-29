@@ -28,16 +28,21 @@ the bench. No Qt and no robot here.
 
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass
 
 import cv2
 import numpy as np
 
+log = logging.getLogger(__name__)
+
 __all__ = [
     "DISH_DIAMETER_MM",
+    "MATCH_BLUR_PX",
     "PICK_MIDDLE",
     "TURNED_DEG",
+    "UPPER_AT_SLICE_MM_PER_PX",
     "UPPER_MM_PER_PX",
     "Dish",
     "DishMove",
@@ -56,9 +61,20 @@ __all__ = [
 # The upper camera's scale at the deck, 2592 x 1944 (DESIGN.md: 26 to 29
 # µm/px): the first guess of the microscope's scale in its picture.
 UPPER_MM_PER_PX = 0.026
+# The upper camera's scale at the slice on the microscope, 2592 x 1944, the
+# first guess of the match: the microscope's platform stands far over the
+# deck, the camera nearer (the bench, 2026-12-29: a 13 mm disc 870 px across,
+# 0.015 to 0.017 mm/px).
+UPPER_AT_SLICE_MM_PER_PX = 0.016
+# Both pictures blurred alike before they are matched, in upper pixels: the
+# upper camera is focused for a plate, the slice far nearer, and its overview
+# is soft where the microscope's is sharp (the bench, 2026-12-29: a grid of
+# 0.4 mm cuts not seen at all in it). What is matched is the slice's shape.
+MATCH_BLUR_PX = 5.0
 DISH_DIAMETER_MM = 35.0
 
-SCALE_RANGE = 0.12           # the scale looked for this far about the guess
+SCALE_RANGE = 0.15           # the scale looked for this far about the guess:
+                             # the slice's height is not known to it
 TURN_RANGE_DEG = 10.0        # the turn this far about each quarter turn
 MIN_MATCH = 0.4              # normalized correlation of the gradients
 MIN_RIM_POINTS = 0.5         # of the rays, finding the rim
@@ -216,6 +232,9 @@ def register(micro_frame: np.ndarray, upper_frame: np.ndarray,
         micro = np.ascontiguousarray(micro[:, ::-1])
     upper = _gray(upper_frame)
     h, w = micro.shape
+    # Blurred alike (`MATCH_BLUR_PX`), the microscope's by the scale guessed.
+    upper = cv2.GaussianBlur(upper, (0, 0), MATCH_BLUR_PX)
+    micro = cv2.GaussianBlur(micro, (0, 0), MATCH_BLUR_PX / scale_guess)
 
     # Coarse: on the upper picture at half its size, each quarter turn.
     small_upper = cv2.resize(upper, None, fx=_WORK, fy=_WORK,
@@ -232,6 +251,9 @@ def register(micro_frame: np.ndarray, upper_frame: np.ndarray,
                 score, at, _ = _match(small_edges, micro, scale * _WORK, turn)
                 if score > best[0]:
                     best = (score, (scale, turn, at))
+    if best[1] is not None:
+        log.info("match, coarse: best %.2f at scale %.4f (guess %.4f), "
+                 "turn %.1f", best[0], best[1][0], scale_guess, best[1][1])
     if best[1] is None or best[0] < MIN_MATCH * 0.75:
         raise NotFound("The microscope's picture was not found in the "
                        "overview.")
@@ -255,6 +277,9 @@ def register(micro_frame: np.ndarray, upper_frame: np.ndarray,
             if score > best[0]:
                 best = (score, (s, t, place, to_template))
     score = best[0]
+    if best[1] is not None:
+        log.info("match, fine: best %.2f at scale %.4f, turn %.2f, "
+                 "mirrored %s", score, best[1][0], best[1][1], mirrored)
     if best[1] is None or score < MIN_MATCH:
         raise NotFound("The microscope's picture was not found in the "
                        "overview.")

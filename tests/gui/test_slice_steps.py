@@ -1305,3 +1305,20 @@ def test_enter_or_a_click_elsewhere_gives_the_keys_back(app, connected,
                       Qt.KeyboardModifier.NoModifier)
     window.eventFilter(field, enter)
     _until(app, lambda: len(left) == 2)
+
+
+def test_the_grid_card_says_to_switch_to_the_microscope(app, connected):
+    """Find grid looks at the microscope's picture: while another camera
+    is shown the card says so, and nothing once the microscope is."""
+    window = connected
+    window._show_step("slice")
+    window._show_role("upper")
+    _until(app, lambda: window.role == "upper" and window.camera is not None)
+    window._refresh()
+    assert window.grid_hint.text() == ("Switch to the microscope to find "
+                                       "the grid.")
+    assert not window.find_grid_button.isEnabled()
+    window._show_role("microscope")
+    _until(app, lambda: window._microscope_shown())
+    window._refresh()
+    assert window.grid_hint.text() == ""

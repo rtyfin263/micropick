@@ -72,7 +72,8 @@ from . import (address, calibration, cameras, check, drag, manual_tip, plate,
 from .corner import Corner, find_corner
 from .grid import BENCH_MM_PER_PX, PITCHES_MM, Grid, GridNotFound, find_grid
 from .overview import (OVERLAP_SEARCH_MM, TURNED_DEG, UNSURE_CELLS,
-                       UPPER_MM_PER_PX, Dish, Lattice, Moved, NotFound,
+                       UPPER_AT_SLICE_MM_PER_PX, Dish, Lattice, Moved,
+                       NotFound,
                        Registration, find_dish, grid_turn, match_overlap,
                        micro_shift, pick_area, register, upper_shift)
 from .rig import OVERVIEW_AT_MM
@@ -82,6 +83,7 @@ from . import deck as slice_deck
 from .cameras import NAMES, ROLES
 from .mock import DEVICES as MOCK_DEVICES
 from .mock import OVERVIEW_MIRRORED as MOCK_MIRRORED
+from .mock import UPPER_MM_PER_PX as MOCK_UPPER_MM_PER_PX
 from .mock import open_mock_camera
 from .rig import RESOLUTION, Rig, SliceRefused
 from . import picking
@@ -1420,6 +1422,12 @@ class SliceWindow(QMainWindow):
         row.addWidget(self.clear_grid_button)
         row.addStretch(1)
         column.addLayout(row)
+        # Find grid looks at the microscope's picture: said while another
+        # camera is shown, its room kept.
+        self.grid_hint = muted_label("", box)
+        self.grid_hint.setWordWrap(True)
+        reserve(self.grid_hint)
+        column.addWidget(self.grid_hint)
         return box
 
     def _plate_card(self) -> QWidget:
@@ -2890,7 +2898,13 @@ class SliceWindow(QMainWindow):
             micro = (pixel_map.mm_per_px if pixel_map is not None
                      else BENCH_MM_PER_PX)
             return micro / match.scale
-        return UPPER_MM_PER_PX * 2592 / width
+        return self._upper_at_slice() * 2592 / width
+
+    def _upper_at_slice(self) -> float:
+        """The upper camera's scale at the slice, 2592 wide, before a match:
+        the bench's over the microscope, the mock's on its deck."""
+        return (MOCK_UPPER_MM_PER_PX if self.rig.mock
+                else UPPER_AT_SLICE_MM_PER_PX)
 
     def _save_overview_pose(self) -> None:
         self._keep_fields()
@@ -3041,7 +3055,7 @@ class SliceWindow(QMainWindow):
         pixel_map = self._microscope_map()
         micro = (pixel_map.mm_per_px if pixel_map is not None
                  else BENCH_MM_PER_PX)
-        guess = micro / (UPPER_MM_PER_PX * 2592 / upper.shape[1])
+        guess = micro / (self._upper_at_slice() * 2592 / upper.shape[1])
         # The mock's two pictures are mirrors: said there, never stored.
         mirrored = self.state.overview_mirrored or (self.rig.mock
                                                     and MOCK_MIRRORED)
@@ -4667,6 +4681,9 @@ class SliceWindow(QMainWindow):
         self.align_switch.setEnabled(self._microscope_shown())
         self.find_grid_button.setEnabled(self._microscope_shown()
                                          and self._gridding is None)
+        self.grid_hint.setText(
+            "" if self._microscope_shown()
+            else "Switch to the microscope to find the grid.")
         self.use_corner_button.setEnabled(self._gridding is None and
                                           self._measured_corner() is not None)
         self.clear_grid_button.setEnabled(self._grid is not None)

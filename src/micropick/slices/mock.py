@@ -104,6 +104,9 @@ SHADOW_WHOLE_MM = 2.0
 SHADOW_GONE_MM = 20.0
 # The mock's upper picture is a mirror of the microscope's (see above).
 OVERVIEW_MIRRORED = True
+# The mock's upper camera's scale at the slice (`MarkerScene`'s): the deck's,
+# the mock's slice lying on it, not the bench's far over it.
+UPPER_MM_PER_PX = 0.02633
 
 
 class MockSlice:
