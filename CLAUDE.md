@@ -1053,7 +1053,8 @@ Setup › Plate › Slice › Picking. Setup has a bar of its own under it, Conn
 Deck › Tip › Heights. Plate (the plate's corners centered, a well tried) comes
 before the slice is cut, Slice (the Overview card's first overview and match,
 the Grid card's first numbering, dry) once it is in the dish, to be worked on
-at once (the operator, 2026-12-28). Plate done goes on to Slice, Slice done says
+at once (the operator, 2026-12-28). Plate done stays shown (2026-12-29; its card's
+Retract takes the tool up to the travel height, `Rig.retract`), Slice done says
 "Slice numbered. Add water to the dish." and goes on to Picking (`_go_on`, only
 as a step becomes done on its own page). A step's page opens on its camera
 (`window.STEP_CAMERA`: Tip the microscope, Slice the upper camera; Heights that

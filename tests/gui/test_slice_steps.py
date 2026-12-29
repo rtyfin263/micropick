@@ -1322,3 +1322,27 @@ def test_the_grid_card_says_to_switch_to_the_microscope(app, connected):
     _until(app, lambda: window._microscope_shown())
     window._refresh()
     assert window.grid_hint.text() == ""
+
+
+def test_the_plate_page_retracts_and_stays_shown_once_done(app, connected):
+    """Retract takes the tool straight up to the travel height; the plate
+    done, its page stays shown (a well is tried there after the corners)."""
+    from types import SimpleNamespace
+
+    window = connected
+    window.rig.register_manual_tip(51.83)
+    window._show_step("plate")
+    _until_free(app, window)
+    window.rig.motion.tip_to(window.rig.pose()[:2], 60.0)
+    window._refresh()
+    assert window.plate_retract.isEnabled()
+    window.plate_retract.click()
+    _until_free(app, window)
+    assert window.rig.pose()[2] == pytest.approx(window.rig.motion.travel_z,
+                                                 abs=0.01)
+    window._was_done["plate"] = False
+    states = {step: SimpleNamespace(done=step == "plate")
+              for step in ("plate", "slice")}
+    window._go_on(states)
+    app.processEvents()
+    assert window.step == "plate"

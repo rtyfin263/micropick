@@ -815,9 +815,10 @@ class SliceWindow(QMainWindow):
             self._show_step(STEPS[index])
 
     def _go_on(self, states) -> None:
-        """Plate done: Slice. Slice done: water in the dish, then Picking.
-        Only as it becomes done on its own page."""
-        for step, after in (("plate", "slice"), ("slice", "picking")):
+        """Slice done: water in the dish, then Picking. Only as it becomes
+        done on its own page. Plate done stays shown: a well is tried there
+        after the corners (the operator, 2026-12-29)."""
+        for step, after in (("slice", "picking"),):
             was = self._was_done.get(step)
             done = states[step].done
             self._was_done[step] = done
@@ -1440,6 +1441,13 @@ class SliceWindow(QMainWindow):
         line.setWordWrap(True)
         column.addWidget(line)
         row = QHBoxLayout()
+        self.plate_retract = secondary_button("Retract", box)
+        self.plate_retract.setToolTip(
+            "The tool straight up to the top it moves at.")
+        self.plate_retract.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.plate_retract.clicked.connect(
+            lambda: self._run(self.rig.retract, "retracting"))
+        row.addWidget(whole(self.plate_retract))
         self.plate_back = secondary_button("Back to Picking", box)
         self.plate_back.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.plate_back.clicked.connect(lambda: self._show_step("picking"))
@@ -4365,6 +4373,8 @@ class SliceWindow(QMainWindow):
             not checking and not self._must_calibrate
             and chosen is not None)
         self.plate_back.setEnabled(self._numbered())
+        self.plate_retract.setEnabled(self.rig.ready
+                                      and not self.rig.lease.busy)
 
     def _picking_marks(self) -> list:
         """The cells marked empty crossed, and the cuboid next ringed."""

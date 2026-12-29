@@ -1283,6 +1283,12 @@ class Rig:
                     f"its top and {DISH_CLEARANCE_MM:g} mm.")
         return ""
 
+    def retract(self) -> Reached:
+        """The tool straight up where it stands, to the travel height, the
+        top the program moves at (`Motion.rise`)."""
+        reached = self.motion.rise()
+        return Reached(tuple(float(v) for v in reached), "Tool raised.")
+
     def clear_of_dish(self) -> Reached:
         """The tool straight up out of the dish, slowly first, before the
         dish is moved by hand."""
